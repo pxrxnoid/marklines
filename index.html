@@ -938,7 +938,31 @@ function iconSVG(s,w=1000,h=1000){
   rnd=mulberry(s.seed);art=[];const flip=rnd()<.5&&!['Page','Lines','Book'].includes(s.mode);ICON[s.mode]();
   return`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 1000" width="${w}" height="${h}" fill="none"><path fill="${LC.m}" d="M0 0h1000v1000H0z"/><g${flip?' transform="matrix(-1 0 0 1 1000 0)"':''}>${art.join('')}</g></svg>`}
 
-return{modes:Object.keys(LINE),cards:Object.keys(CARD),squares:Object.keys(SQUARE),icons:Object.keys(ICON),svg:(s,w,h)=>s.card==='icon'?iconSVG(s,w===1600?1000:w,w===1600?1000:h):s.card==='square'?squareSVG(s,w===1600?1000:w,w===1600?1000:h):s.card?cardSVG(s,w===1600?960:w,w===1600?1114:h):lineSVG(s,w,h)}})();
+// ── one set of visuals in every format: shared drawings, each scaled to its frame
+// Book: pages fanning open, seen from the edge, one page marked
+const fanBook=(W,cx,by,len,base,n)=>{const hs=pick([-1,1]),hk=RI(3,n-4);
+  const page=(sd,k)=>{const t=k/(n-1),a=mix(.1,1.36,Math.pow(t,.92)),L=len*mix(1,.83,t),b=a+mix(.62,.2,t);return`M${f1(cx)} ${f1(by)}C${f1(cx+sd*Math.cos(b)*L*.3)} ${f1(by-Math.sin(b)*L*.42)} ${f1(cx+sd*Math.cos(a+.16)*L*.62)} ${f1(by-Math.sin(a+.16)*L*.72)} ${f1(cx+sd*Math.cos(a)*L)} ${f1(by-Math.sin(a)*L)}`};
+  for(const sd of[-1,1])for(let k=0;k<n;k++)if(!(sd===hs&&k===hk))stroke(page(sd,k),k===0?{c:LC.f,w:MW}:{});
+  const dd=page(hs,hk);marked(dd);const e=dd.split(' ').slice(-2).map(Number);dot(e[0],e[1],len>500?22:17);disc(cx,by,len>500?17:13);seg(-10,by+base,W+10,by+base)};
+// Pulse: a voice at rest, then speaking; s scales it to the frame
+const pulseArt=(W,cy,sc,cx)=>{const n=pick([11,13,15]),A=R(300,350)*sc,f=R(2.1,3),ph=R(-.6,.6),sg=R(270,340)*sc,hit=pick([1,2,n-3,n-2]);let mk;
+  for(let i=0;i<n;i++){const k=i/(n-1)*2-1,F=x=>cy+A*k*Math.exp(-(((x-cx)/sg)**2)/1.6)*Math.cos((x-cx)/(1600*sc)*TAU*f+ph+k*.5),dd=curve(sample(48,t=>[-20+t*(W+40),F(-20+t*(W+40))]));if(i===hit)mk=[dd,F];else stroke(dd)}
+  marked(mk[0]);let bx=cx,bd=0;for(let x=W*.12;x<W*.88;x+=3){const d1=Math.abs(mk[1](x)-cy);if(d1>bd){bd=d1;bx=x}}dot(bx,mk[1](bx),sc<.7?17:22)};
+// Sources: many lines in, one idea out
+const sourcesArt=(W,cy0,sc)=>{const fl=chance(.5),X=x=>fl?W-x:x,cx=R(930,1060)*sc*(W/1600)/sc,cy=cy0+R(-50,50)*sc,gr=RI(3,4),per=gr===3?5:4,g=33*sc,gap=56*sc,tot=gr*per*g+(gr-1)*gap,hg=RI(0,gr-1),r=R(84,104)*sc;let y=cy0-tot/2+g/2,mk;
+  const a=W*.144,c1=W*.375,c2=W*.35;
+  for(let i=0;i<gr;i++){for(let j=0;j<per;j++,y+=g){const end=cy+((i*per+j)/(gr*per-1)-.5)*r*1.15,e=cx-Math.sqrt(r*r-(end-cy)**2),dd=`M${f1(X(-10))} ${f1(y)}H${f1(X(a))}C${f1(X(c1))} ${f1(y)} ${f1(X(c2))} ${f1(end)} ${f1(X(e))} ${f1(end)}`;if(i===hg&&j===(per>>1))mk=[dd,y];else stroke(dd)}y+=gap}
+  marked(mk[0]);dot(X(a),mk[1],sc<.7?17:22);seg(X(cx),cy,X(W+10),cy,{c:LC.p,w:MW});disc(X(cx),cy,r);for(let k=1;k<4;k++)ring(X(cx),cy,r+k*34*sc,{})};
+LINE.Book=()=>fanBook(1600,800,R(690,730),R(600,660),74,RI(9,11));
+CARD.Book=()=>fanBook(960,480,R(775,795),R(400,425),46,RI(8,10));
+SQUARE.Book=()=>fanBook(1000,500,R(890,900),R(330,350),30,RI(8,9));
+LINE.Pulse=()=>pulseArt(1600,450,1,third());CARD.Pulse=()=>pulseArt(960,560,.6,480);SQUARE.Pulse=()=>pulseArt(1000,745,.44,pick([450,550]));
+LINE.Sources=()=>sourcesArt(1600,450,1);CARD.Sources=()=>sourcesArt(960,560,.6);SQUARE.Sources=()=>sourcesArt(1000,745,.52);
+// Stack: the sharp-cornered card stack, centred in the wide frame
+LINE.Stack=()=>{put('<g transform="translate(320 -115)">');CARD.Stack();put('</g>')};
+for(const k of['Horizon','Bloom','Strings','Orbit','Thread']){delete LINE[k];delete CARD[k];delete SQUARE[k]}
+const ORDER=Object.keys(LINE);
+return{modes:ORDER,cards:ORDER.filter(k=>k in CARD),squares:ORDER.filter(k=>k in SQUARE),icons:Object.keys(ICON),svg:(s,w,h)=>s.card==='icon'?iconSVG(s,w===1600?1000:w,w===1600?1000:h):s.card==='square'?squareSVG(s,w===1600?1000:w,w===1600?1000:h):s.card?cardSVG(s,w===1600?960:w,w===1600?1114:h):lineSVG(s,w,h)}})();
 
 /* ═════════ OVERPRINT: three transparent inks on paper ═════════ */
 const OVERPRINT=(()=>{
@@ -1510,7 +1534,7 @@ async function svgPNG(svg,w=2560,h=1440){const im=new Image(),u=URL.createObject
 const $=i=>document.getElementById(i),cols=Object.keys(THEMES).filter(n=>n!=='paper');   // light grounds would vanish into the white app
 const STYLES={
  Symbols:{id:'symbols',modes:SYMBOLS.modes,svg:SYMBOLS.svg,share:.21},
- Lines:{id:'lines',modes:LINES.modes,cards:LINES.cards,squares:LINES.squares,icons:LINES.icons,svg:LINES.svg,share:.34,fave:['Spiral','Moon','Phases','Eclipse','Sine','Span','Dusk'],rare:['Horizon','Orbit','Strings','Echo','Rays','Slice','Relief']},
+ Lines:{id:'lines',modes:LINES.modes,cards:LINES.cards,squares:LINES.squares,icons:LINES.icons,svg:LINES.svg,share:.34,fave:['Spiral','Moon','Phases','Eclipse','Sine','Span','Dusk','Pulse'],rare:['Echo','Rays','Slice','Relief']},
  Aura:{id:'aura',modes:AURA.modes,paint:AURA.paint,share:AURA.ok()?.15:0},
  Papercut:{id:'papercut',modes:PAPERCUT.modes,share:.1},
  Collage:{id:'collage',modes:COLLAGE.modes,share:.06},
