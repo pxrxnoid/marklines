@@ -1,0 +1,1566 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Mark visuals: Lines</title>
+<style>
+*{box-sizing:border-box;margin:0}
+html,body{height:100%}
+body{background:#FAFAFA;color:#11100E;font:500 14px/1 "Helvetica Neue",Helvetica,Arial,sans-serif;display:flex;flex-direction:column;align-items:center;min-height:100%;padding:24px;gap:20px}
+.stage{flex:1 1 auto;min-height:180px;width:100%;display:flex;align-items:center;justify-content:center;container-type:size}
+#view,#vec{display:block;width:min(100cqw,177.78cqh);aspect-ratio:16/9;border-radius:12px}
+#vec{overflow:hidden}#vec.square,#vec.icon{aspect-ratio:1;width:min(100cqw,100cqh)}#vec.tall{aspect-ratio:960/1114;width:min(100cqw,86.17cqh)}#vec svg{display:block;width:100%;height:100%}
+[hidden]{display:none!important}
+.top{flex:none;display:flex;flex-wrap:wrap;justify-content:center;gap:10px}
+.switch{display:flex;flex-wrap:wrap;gap:2px;padding:3px;border-radius:11px;background:#EFEFEA}
+.switch button{height:34px;color:#66655f}
+.switch button:hover{color:#11100E}
+.switch button[aria-pressed=true]{background:#fff;color:#11100E;box-shadow:0 1px 2px #11100e1f}
+#modes{min-height:36px}
+.bar{width:100%;max-width:1140px;display:flex;flex-direction:column;gap:16px;flex:none}
+.row{display:flex;flex-wrap:wrap;gap:12px 24px;align-items:center;justify-content:space-between}
+.set{display:flex;flex-wrap:wrap;gap:4px}
+button{font:inherit;color:inherit;border:0;background:none;cursor:pointer;height:36px;padding:0 14px;border-radius:8px;white-space:nowrap}
+button:focus-visible{outline:2px solid #0084FF;outline-offset:2px}
+.mode{color:#66655f}
+.mode:hover{background:#EFEFEA;color:#11100E}
+.mode[aria-pressed=true]{background:#11100E;color:#fff}
+.colors{gap:6px}
+.sw{width:32px;height:32px;padding:0;border-radius:8px;box-shadow:inset 0 0 0 1px #11100e1f}
+.sw[aria-pressed=true]{outline:2px solid #11100E;outline-offset:2px}
+.sw.any{width:auto;padding:0 12px;background:#fff}
+.act{background:#EFEFEA}
+.act:hover{background:#e3e3dc}
+.act:disabled{opacity:.4;cursor:default}
+.go{background:#11100E;color:#fff;padding:0 22px}
+.go:hover{background:#33322e}
+.acts{gap:8px}
+@media(max-width:640px){body{padding:14px;gap:14px}.acts{width:100%}.go{flex:1}}
+</style>
+</head>
+<body>
+<div class="top"><div class="switch" id="styles" role="group" aria-label="Style" hidden></div><div class="switch" id="formats" role="group" aria-label="Format" hidden></div></div>
+<div class="stage"><div id="vec" role="img"></div><canvas id="view" width="1600" height="900" role="img" aria-label="Generated visual" hidden></canvas></div>
+<div class="bar">
+  <div class="set" id="modes" role="group" aria-label="Mode"></div>
+  <div class="row">
+    <div class="set colors" id="colors" role="group" aria-label="Main color"></div>
+    <div class="set acts">
+      <button class="act" id="back" title="Previous visual (left arrow)">Back</button>
+      <button class="go" id="go" title="Space">Randomize</button>
+      <button class="act" id="png">PNG</button>
+      <button class="act" id="svg">SVG</button>
+    </div>
+  </div>
+</div>
+<script>
+'use strict';
+/* ───────── canvas + random ───────── */
+const W=1600,H=900,N=W*H,TAU=Math.PI*2;
+const buf=new Uint8Array(N);                       // every pixel is a palette index
+const mc=document.createElement('canvas');mc.width=W;mc.height=H;
+const mx=mc.getContext('2d',{willReadFrequently:true});
+function mulberry(a){return()=>{a|=0;a=a+0x6D2B79F5|0;let t=Math.imul(a^a>>>15,1|a);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296}}
+let rnd=mulberry(1);
+const R=(a,b)=>a+(b-a)*rnd(), RI=(a,b)=>Math.floor(R(a,b+1)), chance=p=>rnd()<p;
+const pick=a=>a[Math.floor(rnd()*a.length)];
+const shuffle=a=>{a=a.slice();for(let i=a.length-1;i>0;i--){const j=Math.floor(rnd()*(i+1));[a[i],a[j]]=[a[j],a[i]]}return a};
+const clamp=(v,a,b)=>v<a?a:v>b?b:v, mix=(a,b,t)=>a+(b-a)*t;
+
+/* ───────── tileable textures, ranked so a threshold equals coverage ───────── */
+const T=512,TM=511;
+function rank(f){const n=f.length,id=new Uint32Array(n);for(let i=0;i<n;i++)id[i]=i;id.sort((a,b)=>f[a]-f[b]);const o=new Float32Array(n);for(let i=0;i<n;i++)o[id[i]]=i/n;return o}
+function lattice(cells,r){
+  const g=new Float32Array(cells*cells).map(()=>r()),o=new Float32Array(T*T),s=cells/T;
+  for(let y=0;y<T;y++){const fy=y*s,y0=fy|0;let ty=fy-y0;ty=ty*ty*(3-2*ty);const r0=y0*cells,r1=((y0+1)%cells)*cells;
+    for(let x=0;x<T;x++){const fx=x*s,x0=fx|0;let tx=fx-x0;tx=tx*tx*(3-2*tx);const x1=(x0+1)%cells;
+      o[y*T+x]=mix(mix(g[r0+x0],g[r0+x1],tx),mix(g[r1+x0],g[r1+x1],tx),ty)}}
+  return o}
+function blend(parts){const o=new Float32Array(T*T);for(const[f,k]of parts)for(let i=0;i<o.length;i++)o[i]+=f[i]*k;return rank(o)}
+const tr=mulberry(77);
+const GR=blend([[lattice(256,tr),1],[lattice(150,tr),.8],[lattice(50,tr),.45]]);     // paper tooth
+const SM=blend([[lattice(6,tr),1],[lattice(13,tr),.5],[lattice(31,tr),.22]]);        // slow wobble
+const SL=blend([[lattice(4,tr),1],[lattice(7,tr),.45]]);                               // slowest, for bending lines
+const sl=(x,y)=>SL[((y|0)&TM)*T+((x|0)&TM)];
+const gr=(x,y)=>GR[((y*.75|0)&TM)*T+((x*.75|0)&TM)], sm=(x,y)=>SM[((y|0)&TM)*T+((x|0)&TM)];
+
+/* ───────── paint: rough shape ───────── */
+function blur(a,w,h,r){
+  if(r<1)return a;const b=new Float32Array(a.length),k=1/(2*r+1);
+  for(let p=0;p<2;p++){
+    for(let y=0;y<h;y++){let s=0,o=y*w;for(let x=-r;x<=r;x++)s+=a[o+clamp(x,0,w-1)];
+      for(let x=0;x<w;x++){b[o+x]=s*k;s+=a[o+Math.min(x+r+1,w-1)]-a[o+Math.max(x-r,0)]}}
+    for(let x=0;x<w;x++){let s=0;for(let y=-r;y<=r;y++)s+=b[clamp(y,0,h-1)*w+x];
+      for(let y=0;y<h;y++){a[y*w+x]=s*k;s+=b[Math.min(y+r+1,h-1)*w+x]-b[Math.max(y-r,0)*w+x]}}}
+  return a}
+// draw(ctx) is any canvas drawing; its silhouette gets a chalky, wobbly edge
+function stamp(draw,col,o={}){
+  const soft=o.soft??4,rough=o.rough??.8,wob=o.wob??5,den=o.den??1,clip=o.clip;
+  mx.setTransform(1,0,0,1,0,0);mx.clearRect(0,0,W,H);
+  mx.fillStyle=mx.strokeStyle='#000';mx.lineCap=mx.lineJoin='round';mx.lineWidth=1;
+  mx.save();draw(mx);mx.restore();
+  let X=0,Y=0,w=W,h=H;
+  if(o.box){X=clamp(Math.floor(o.box[0]),0,W-1);Y=clamp(Math.floor(o.box[1]),0,H-1);w=clamp(Math.ceil(o.box[2]),X+1,W)-X;h=clamp(Math.ceil(o.box[3]),Y+1,H)-Y}
+  const d=mx.getImageData(X,Y,w,h).data,A=new Float32Array(w*h);
+  for(let i=0,j=3;i<A.length;i++,j+=4)A[i]=d[j]/255;
+  blur(A,w,h,soft);
+  const ox=RI(0,TM),oy=RI(0,TM),mask=o.mask?new Uint8Array(N):null;
+  for(let y=0;y<h;y++)for(let x=0;x<w;x++){
+    const gx=x+X,gy=y+Y;
+    let sx=x,sy=y;
+    if(wob){sx=clamp(x+(sm(gx+ox,gy+oy)-.5)*2*wob|0,0,w-1);sy=clamp(y+(sm(gx+oy+200,gy+ox)-.5)*2*wob|0,0,h-1)}
+    const a=A[sy*w+sx];if(a<.02)continue;
+    if(a+(gr(gx+ox,gy+oy)-.5)*rough<=.5)continue;
+    if(den<1&&gr(gx+oy+91,gy+ox+37)>den+(sm(gx*1.3+oy,gy*1.3)-.5)*.7)continue;
+    const i=gy*W+gx;if(clip&&!clip[i])continue;
+    buf[i]=col;if(mask)mask[i]=1}
+  return mask}
+
+/* ───────── paint: dry bristle stroke ───────── */
+function spline(p,step=1.2){
+  const o=[];
+  for(let i=0;i<p.length-1;i++){
+    const a=p[Math.max(i-1,0)],b=p[i],c=p[i+1],d=p[Math.min(i+2,p.length-1)],n=Math.max(1,Math.ceil(Math.hypot(c[0]-b[0],c[1]-b[1])/step));
+    for(let k=0;k<n;k++){const t=k/n,q=t*t,u=q*t;
+      o.push([0,1].map(j=>.5*(2*b[j]+(c[j]-a[j])*t+(2*a[j]-5*b[j]+4*c[j]-d[j])*q+(3*b[j]-a[j]-3*c[j]+d[j])*u)))}}
+  o.push(p[p.length-1]);return o}
+function brush(pts,w,col,o={}){
+  const dry=o.dry??.4,clip=o.clip,fray=o.fray??.08,P=spline(pts),m=P.length;if(m<3)return;
+  const nx=new Float32Array(m),ny=new Float32Array(m);
+  for(let i=0;i<m;i++){const a=P[Math.max(0,i-2)],b=P[Math.min(m-1,i+2)],dx=b[0]-a[0],dy=b[1]-a[1],l=Math.hypot(dx,dy)||1;nx[i]=-dy/l;ny[i]=dx/l}
+  const n=Math.max(3,Math.ceil(w*.75)),s1=RI(0,TM),s2=RI(0,TM),ox=RI(0,TM),oy=RI(0,TM);
+  for(let k=0;k<n;k++){
+    const v=k/(n-1)-.5,edge=1-Math.pow(Math.abs(v)*2,6)*.35;
+    const body=(sm(s1+v*w*2.2,s2)*.62+rnd()*.38)*edge;
+    const from=Math.floor(rnd()*fray*m),to=m-Math.floor(rnd()*rnd()*fray*2.4*m);
+    for(let j=from;j<to;j++){
+      const t=j/m,off=v*w+(sm(j*.3+s2,s1+v*40)-.5)*7;
+      const ink=1.24-dry*(.12+.72*t)-(1-body)*dry*1.75+(sm(j*.35+s1,v*w+s2)-.5)*dry*.6;
+      const x=P[j][0]+nx[j]*off|0,y=P[j][1]+ny[j]*off|0;
+      if(x<0||y<0||x>=W-1||y>=H-1)continue;
+      if(ink<.17+gr(x+ox,y+oy)*.66)continue;
+      const i=y*W+x;
+      if(clip){if(clip[i])buf[i]=col;if(clip[i+1])buf[i+1]=col;if(clip[i+W])buf[i+W]=col;if(clip[i+W+1])buf[i+W+1]=col}
+      else buf[i]=buf[i+1]=buf[i+W]=buf[i+W+1]=col}}}
+
+/* ───────── color: everything comes from the Mark palette ───────── */
+const K={paper:'#EFEFEA',ink:'#11100E',navy:'#050F6C',peri:'#5A72C0',sky:'#C8E5FF',pine:'#0B3533',teal:'#5E9A94',mist:'#D6EAE5',
+ moss:'#242401',sage:'#8A9450',oat:'#E6E8C8',ochre:'#D9A53A',cream:'#FFF4C2',brown:'#8A4400',clay:'#C8643A',peach:'#FED7A4',umber:'#5A1A0E',wine:'#700020'};
+// main: [deep, light, second, third, pop, ground]
+const THEMES={
+ navy:['ink sky peri teal clay cream','ink mist peri sage ochre paper','ink sky teal peri peach cream'],
+ peri:['navy sky teal sage ochre cream','navy mist navy teal peach paper','ink sky navy clay cream paper'],
+ pine:['ink mist teal sage ochre cream','ink oat teal sage clay paper','moss mist sage teal peach cream'],
+ teal:['pine mist sage peri ochre cream','pine mist pine sage peach paper','navy sky peri pine cream paper'],
+ moss:['ink oat sage teal ochre cream','ink oat sage brown clay paper','pine mist sage teal peach cream'],
+ sage:['moss oat teal pine ochre cream','moss oat moss brown peach paper','pine mist pine teal cream paper'],
+ ochre:['brown cream clay sage wine paper','moss cream sage moss umber oat','wine cream clay brown umber paper'],
+ clay:['umber peach ochre wine cream paper','wine peach umber brown ochre cream','ink peach brown ochre cream mist'],
+ brown:['umber peach clay ochre cream paper','ink peach clay sage ochre cream','umber cream ochre clay sky paper'],
+ wine:['ink peach clay umber ochre cream','umber peach clay brown cream paper','ink peach clay ochre sky cream'],
+ ink:['navy paper peri teal clay cream','pine mist teal sage ochre paper','umber paper clay brown peach cream'],
+ paper:['ink sky peri navy clay cream','pine mist teal sage ochre oat','wine peach clay brown ochre cream']};
+const m=0,d=1,l=2,a=3,b=4,p=5,w=6;                 // palette roles used by every scene
+let pal=[],lum=[];
+const rgb=h=>[1,3,5].map(i=>parseInt(h.slice(i,i+2),16));
+function setTheme(main,seed){
+  const t=THEMES[main],row=t[(seed>>>3)%t.length].split(' ');
+  pal=[main,...row].map(n=>K[n]);lum=pal.map(h=>{const c=rgb(h);return(c[0]*.3+c[1]*.59+c[2]*.11)/255})}
+const gap=(i,j)=>Math.abs(lum[i]-lum[j]);
+const best=(on,list)=>list.slice().sort((x,y)=>gap(y,on)-gap(x,on))[0];     // strongest contrast
+const seen=(on,list,g=.13)=>{const ok=list.filter(c=>c!==on&&gap(c,on)>g);return ok.length?pick(ok):best(on,list)};
+
+const clear=(grounds,list)=>{const q=c=>Math.min(...grounds.map(g=>gap(c,g)));return list.slice().sort((x,y)=>q(y)-q(x))[0]};   // reads on every ground
+
+/* ───────── shared motifs ───────── */
+// abstract pen scribble, one line: a single repeated motion, never letter shapes
+function scribble(c,x,y,width,s,kind){
+  const mid=y-s*.55,q=R(0,TAU),step=s*(kind==='loops'?1.12:kind==='zigzag'?.98:2.3),n=Math.max(2,Math.round(width/step));
+  const amp=Array.from({length:n+2},()=>R(.5,1.2)),xs=[0];for(let i=0;i<=n;i++)xs.push(xs[i]+R(.6,1.4));   // uneven size and spacing
+  const pts=[];
+  for(let t=0;t<n;t+=.04){const i=Math.floor(t),u=t-i,A=s*.86*mix(amp[i],amp[i+1],u*u*(3-2*u)),px=x+s*.5+(width-s)*mix(xs[i],xs[i+1],u)/xs[n],dr=Math.sin(t*.6+q)*s*.16;
+    const v=kind==='loops'?-Math.cos(t*TAU):kind==='zigzag'?Math.asin(.96*Math.sin(t*TAU))/1.29:Math.sin(t*TAU)*.8;
+    pts.push([px+(kind==='loops'?Math.sin(t*TAU)*s*.62:0)-v*A*.32,mid+dr+v*A])}
+  c.beginPath();for(const p of pts)c.lineTo(...p);c.stroke()}
+// open book seen from the front, unit wide = 1 per page
+const pageTop=(u)=>-.17*Math.sin(Math.pow(u,.62)*Math.PI)-.03*u;
+function pagePath(c,s,g=0){
+  c.beginPath();c.moveTo(0,0);for(let i=0;i<=20;i++){const u=i/20;c.lineTo(s*u*(1+g),pageTop(u)-g)}
+  for(let i=20;i>=0;i--){const u=i/20;c.lineTo(s*u*(1.07+g),.5+pageTop(u)*.85+g)}c.closePath()}
+function openBook(x,y,s,rot=0,o={}){
+  const at=c=>{c.translate(x,y);c.rotate(rot);c.scale(s,s)},box=[x-s*1.4,y-s*1.1,x+s*1.4,y+s*1.1],pg=o.page??(gap(w,o.on??m)>.25?w:best(o.on??m,[w,l,d]));
+  const k=clamp(s/60,1,5)|0,st={box,soft:k,rough:.9,wob:s*.012};
+  stamp(c=>{at(c);c.translate(0,.045);for(const q of[-1,1]){pagePath(c,q,.045);c.fill()}},o.cover??seen(pg,[p,d,a]),st);
+  stamp(c=>{at(c);for(const q of[-1,1]){pagePath(c,q);c.fill()}},pg,st);
+  const ink=best(pg,[d,m]),hl=RI(0,2),hs=pick([-1,1]);
+  if(s>70)stamp(c=>{at(c);c.lineWidth=.12;c.lineCap='butt';c.beginPath();for(let i=0;i<=12;i++){const u=.16+.66*i/12;c.lineTo(hs*u,pageTop(u)+.1+hl*.115)}c.stroke()},seen(pg,[p,a],.08),{box,soft:1,rough:.8,wob:2});
+  if(s>40)stamp(c=>{at(c);c.lineWidth=.036;for(const q of[-1,1])for(let r=0;r<3;r++){let u=.17;const e=r==2?.55:.84;while(u<e-.04){const v=e-u<.3?e:Math.min(e,u+R(.2,.42));c.beginPath();for(let i=0;i<=5;i++){const t=mix(u,v,i/5);c.lineTo(q*t,pageTop(t)+.1+r*.115)}c.stroke();u=v+.085}}
+    c.lineWidth=.032;c.beginPath();c.moveTo(0,.02);c.lineTo(0,.46);c.stroke()},ink,{box,soft:0,rough:.5,wob:1})}
+// someone reading in the grass
+function reader(x,y,s,flip,on,o={}){
+  const at=c=>{c.translate(x,y);c.scale(flip?-s:s,s)},box=[x-s*1.6,y-s*1.8,x+s*1.6,y+s*.5],st={box,soft:Math.max(1,s/55|0),rough:1,wob:s*.02};
+  const L=(c,q,lw)=>{c.lineWidth=lw;c.beginPath();q.forEach(v=>c.lineTo(...v));c.stroke()};
+  const top=seen(on,[l,p,w,a]),leg=seen(on,[d,a,b,m].filter(c=>c!==top)),gs=o.back??[on],hair=Math.min(...gs.map(g=>gap(d,g)))>.12?d:clear(gs,[d,l,w,p,a,b]),skin=clear([...gs,hair],[a,b,w,l,p].filter(c=>c!==hair)),bk=best(leg,[w,l,p]);
+  stamp(c=>{at(c);L(c,[[.02,-.02],[-.72,-.6],[-1.08,.04],[-1.28,.05]],.27)},leg,st);
+  stamp(c=>{at(c);c.beginPath();c.moveTo(-.2,.12);c.quadraticCurveTo(-.2,-.5,-.12,-.86);c.quadraticCurveTo(.12,-1.08,.3,-.84);c.quadraticCurveTo(.5,-.3,.34,.14);c.fill()},top,st);
+  stamp(c=>{at(c);L(c,[[.02,-.98],[-.02,-1.1]],.16);c.beginPath();c.arc(-.1,-1.24,.2,0,TAU);c.fill();L(c,[[-.42,-.56],[-.58,-.72]],.13)},skin,st);
+  stamp(c=>{at(c);c.beginPath();c.ellipse(.0,-1.37,.23,.13,.3,0,TAU);c.fill();c.beginPath();c.ellipse(.1,-1.2,.13,.2,.1,0,TAU);c.fill();c.beginPath();c.arc(.24,-1.42,.11,0,TAU);c.fill();L(c,[[.12,-.76],[-.1,-.42],[-.42,-.56]],.05)},hair,st);
+  stamp(c=>{at(c);c.beginPath();c.moveTo(-.62,-.62);c.lineTo(-.5,-1.02);c.lineTo(-.76,-1.1);c.lineTo(-.88,-.7);c.lineTo(-1.12,-.82);c.lineTo(-1.02,-1.2);c.lineTo(-.76,-1.1);c.lineTo(-.62,-.62);c.fill()},bk,{...st,rough:.6})}
+function tree(x,y,tw,th,col,o={}){
+  const box=[x-tw,y-th*1.15,x+tw,y+20];
+  stamp(c=>{
+    c.lineWidth=Math.max(5,tw*.1);c.beginPath();c.moveTo(x,y);c.lineTo(x+R(-.05,.05)*tw,y-th*.6);c.stroke();
+    const n=Math.round(60+tw*.5);
+    for(let i=0;i<n;i++){const t=Math.pow(rnd(),.8),e=(o.tall?Math.pow(Math.sin(Math.PI*(.12+.86*t)),.6):Math.sin(Math.PI*(.16+.8*t)))*tw*.5,ang=R(-2.5,-.6),px=x+R(-1,1)*e,py=y-th*(.14+.84*t),q=R(.08,.22)*tw;
+      c.lineWidth=R(.04,.13)*tw;c.beginPath();c.moveTo(px,py);c.lineTo(px+Math.cos(ang)*q,py+Math.sin(ang)*q);c.stroke()}
+    for(let i=0;i<14;i++){const t=R(.25,.95),s=pick([-1,1]),e=tw*.5*Math.sin(Math.PI*(.16+.8*t));c.lineWidth=tw*.022;c.beginPath();c.moveTo(x+s*e*.8,y-th*t);c.lineTo(x+s*(e*.8+tw*R(.1,.26)),y-th*t-tw*R(.05,.22));c.stroke()}
+  },col,{box,soft:2,rough:1.1,wob:6})}
+function grass(yf,n,hmin,hmax,col,x0=0,x1=W,lean=.2){
+  stamp(c=>{for(let i=0;i<n;i++){const x=R(x0,x1),y=yf(x)+R(0,30),h=R(hmin,hmax)*(chance(.12)?1.6:1),k=R(-lean,lean*2)*h;c.lineWidth=R(5,10);c.beginPath();c.moveTo(x,y);c.quadraticCurveTo(x,y-h*.6,x+k,y-h);c.stroke();
+    if(h>hmax){c.lineWidth=15;c.beginPath();c.moveTo(x+k*.82,y-h*.86);c.lineTo(x+k,y-h);c.stroke()}}},col,{soft:1,rough:.7,wob:3})}
+const fillBg=c=>buf.fill(c);
+const hill=(y,amp)=>{const s=R(-.1,.1),f=R(1.6,4.2)/W,q=R(0,TAU),f2=R(5,9)/W,q2=R(0,TAU);return x=>y+(x-W/2)*s+Math.sin(x*f+q)*amp+Math.sin(x*f2+q2)*amp*.22};
+const below=(c,f)=>{c.beginPath();c.moveTo(-20,H+20);for(let x=-20;x<=W+20;x+=16)c.lineTo(x,f(x));c.lineTo(W+20,H+20);c.fill()};
+const along=(f,x0,x1,dy)=>{const o=[];for(let i=0;i<=5;i++){const x=mix(x0,x1,i/5);o.push([x,f(x)+dy])}return o};
+
+/* ───────── 1. Fields: land ploughed into lines of text ───────── */
+function fields(){
+  const kind=pick(['text','reader','book']),sky=seen(m,[l,l,l,a,p]);fillBg(sky);
+  const cloud=pick([w,b,a].filter(c=>c!==sky)),h0=H*R(.24,.4);
+  for(let i=RI(2,4);i--;){const x=R(-200,W*.8),y=R(0,h0);brush([[x,y],[x+R(200,400),y+R(-25,25)],[x+R(500,1000),y+R(-40,40)]],R(70,170),cloud,{dry:R(.55,.95)})}
+  if(chance(.6)){const x=R(.15,.85)*W,y=h0*R(.42,.8),r=R(85,135);stamp(c=>{c.beginPath();c.arc(x,y,r,0,TAU);c.fill()},seen(sky,[p,w,d]),{soft:5,rough:1,wob:6})}
+  const far=hill(h0,R(15,45)),mid=hill(h0+R(45,90),R(20,50)),main=hill(h0+R(120,190),R(20,60)),fy=H*R(.84,.92),fore=hill(fy,R(8,22));
+  const cs=shuffle([a,b]),mk={mask:true,soft:4,rough:1,wob:9};
+  let M=stamp(c=>below(c,far),cs[0],mk);
+  for(let i=3;i--;){const x=R(-100,W);brush(along(far,x,x+R(350,700),R(10,70)),R(30,60),pick([cs[1],d,m]),{dry:R(.7,1),clip:M})}
+  if(kind!=='reader'&&chance(.5)){const x=R(.12,.88)*W;for(let i=RI(1,2);i--;){const tx=x+(i?R(150,200):0);tree(tx,mid(tx)+16,R(140,200),R(180,260),best(cs[0],[d,m]))}}
+  M=stamp(c=>below(c,mid),cs[1],mk);
+  for(let i=3;i--;){const x=R(-100,W);brush(along(mid,x,x+R(350,800),R(12,80)),R(30,64),pick([cs[0],l,d]),{dry:R(.7,1),clip:M})}
+  M=stamp(c=>below(c,main),m,mk);
+  const cx=R(.2,.8)*W,shade=gap(d,m)>.05?d:a;
+  for(let i=RI(5,7);i--;){const x=cx+R(-700,300),dy=R(10,380);brush(along(main,x,x+R(300,800),dy),R(80,170),shade,{dry:R(.55,.95),clip:M})}
+  for(let i=RI(1,3);i--;){const x=R(-100,W*.8);brush(along(main,x,x+R(350,800),R(10,360)),R(40,90),pick(cs),{dry:R(.8,1.05),clip:M})}
+  if(kind==='text'){
+    const ink=best(m,[l,d,w]),rows=RI(4,5),depth=H-main(W/2)+30,hl=RI(1,rows-2);let hs=null;const dash=[];
+    for(let i=0;i<rows;i++){const t=(i+.7)/rows,dy=depth*Math.pow(t,1.35),lw=15+24*t;let x=-R(0,120);const end=chance(.25)?W*R(.4,.8):W+50,row=[];
+      while(x<end){const n=R(130,330)*(.6+t*.9);row.push([x,Math.min(x+n,end),dy,lw]);x+=n+46+42*t}
+      if(i===hl){const s=Math.min(RI(0,2),row.length-1),e=Math.min(row.length-1,s+RI(1,2));hs=[row[s][0]-28,row[e][1]+28,dy,lw]}
+      dash.push(...row)}
+    if(hs)brush(along(main,hs[0],hs[1],hs[2]),hs[3]*2.7,p,{dry:.3,clip:M,fray:.03});
+    stamp(c=>{for(const q of dash){c.lineWidth=q[3];c.beginPath();for(const v of along(main,q[0],q[1],q[2]))c.lineTo(...v);c.stroke()}},ink,{soft:2,rough:1,wob:5,den:.93,clip:M})}
+  else{
+    grass(x=>main(x)+R(90,260),12,40,90,pick([l,d,a]));
+    if(kind==='reader'){const x=R(.25,.75)*W;reader(x,fy-R(5,45),R(300,360),chance(.5),m,{back:[sky,m]})}
+    else{const x=R(.36,.64)*W;openBook(x,fy-R(215,255),R(420,500),R(-.14,.14),{on:m})}}
+  const fc=seen(m,[p,a,b,l],.1);
+  stamp(c=>below(c,fore),fc,{soft:5,rough:1,wob:12});
+  for(let i=2;i--;){const x=R(-100,W);brush(along(fore,x,x+R(400,900),R(30,90)),R(26,50),pick([d,w,a]),{dry:R(.8,1)})}
+  grass(fore,60,40,110,fc);grass(x=>fore(x)+30,16,50,130,best(fc,[d,m]))}
+
+/* ───────── 2. Postcard: a painted block with raw edges on paper ───────── */
+function postcard(){
+  const pg=gap(d,m)>.1?d:gap(b,m)>.1&&lum[b]<.7?b:a;fillBg(pg);
+  const x0=95,x1=W-95,y0=50,y1=H-55,hz=mix(y0,y1,R(.54,.64));
+  const rowFill=(ya,yb,col,dry,bw,xa=x0,xb=x1)=>{for(let y=ya+bw*.4;y<yb;y+=bw*.62){const s=chance(.5),A=xa+R(-45,30),B=xb+R(-30,45),q=[[A,y+R(-8,8)],[mix(A,B,.5),y+R(-14,14)],[B,y+R(-8,8)]];brush(s?q:q.reverse(),bw,col,{dry,fray:.025})}};
+  const side=seen(m,[l,a,b,p]);
+  rowFill(y0,hz+30,m,.22,120);rowFill(y0+20,hz,m,.3,100);
+  const sx=chance(.5)?x0+R(20,60):x1-R(20,60);
+  for(let i=3;i--;)brush([[sx+R(-25,25),y0+R(0,20)],[sx+R(-25,25),mix(y0,hz,.5)],[sx+R(-30,30),hz]],R(70,130),side,{dry:R(.3,.75)});
+  for(let i=2;i--;){const x=R(x0+80,x1-600),y=R(y0+50,hz-90);brush([[x,y],[x+200,y+R(-15,15)],[x+R(300,480),y+R(-25,25)]],R(45,90),pick([side,p,l]),{dry:R(.75,1)})}
+  if(chance(.55)){const x=R(.3,.7)*W,y=mix(y0,hz,R(.3,.6)),r=R(95,140);stamp(c=>{c.beginPath();c.arc(x,y,r,0,TAU);c.fill()},seen(m,[w,p,l]),{soft:5,rough:1,wob:8})}
+  const g1=seen(m,[a,b]),g2=g1===a?b:a;
+  const hump=hill(hz-R(10,50),R(15,35));
+  for(let i=0;i<4;i++)brush(along(hump,x0+R(-20,60),x1-R(-20,60),i*24),44,g1,{dry:.3,fray:.03});
+  rowFill(hz+20,y1,g2,.3,85);
+  for(let i=3;i--;){const x=R(x0,x1-600),y=R(hz+50,y1-20);brush([[x,y],[x+200,y+R(-8,12)],[x+R(300,600),y+R(-10,20)]],R(36,70),pick([g1,d,l,m]),{dry:R(.65,1)})}
+  const kind=pick(['house','house','reader','book']),side1=chance(.5);
+  if(kind==='house'){
+    const hx=W*(side1?R(.36,.46):R(.54,.64)),hy=hz+95,hw=R(270,330),hh=R(195,235),wall=seen(g1,[w,l,p]),roof=best(wall,[d,m]),box=[hx-hw,hy-hh*2.4,hx+hw*1.5,hy+30];
+    stamp(c=>{c.fillRect(hx-hw/2,hy-hh,hw*1.15,hh)},wall,{box,soft:3,rough:.9,wob:6});
+    stamp(c=>{c.beginPath();c.moveTo(hx-hw*.6,hy-hh*.95);c.lineTo(hx-hw*.2,hy-hh*1.65);c.lineTo(hx+hw*.5,hy-hh*1.65);c.lineTo(hx+hw*.76,hy-hh*.95);c.fill();c.fillRect(hx+hw*.2,hy-hh*2,hw*.11,hh*.5);c.fillRect(hx-hw*.32,hy-hh*.72,hw*.34,hh*.4)},roof,{box,soft:2,rough:.8,wob:5});
+    stamp(c=>{c.fillRect(hx-hw*.28,hy-hh*.66,hw*.26,hh*.28)},seen(roof,[p,w],.2),{box,soft:1,rough:.5,wob:2});
+    brush([[hx+hw*.3,hy+5],[hx+hw*.5,hy+60],[hx-hw*.2,hy+130],[hx+hw*.3,y1]],R(62,95),wall,{dry:.65});
+    const tx=side1?x1-R(130,230):x0+R(130,230);
+    const tc=clear([m,g2],[d,l,p]);tree(tx,y1-R(10,40),R(340,430),y1-y0-R(10,90),tc,{tall:true});
+    if(chance(.6))tree(side1?x0+R(70,140):x1-R(70,140),hz+R(90,130),R(160,220),R(190,270),tc);
+    brush([[side1?x1:x0,y1-25],[W/2,y1-8],[side1?x0+250:x1-250,y1-30]],45,tc,{dry:.8});
+  }else{
+    const x=W*(side1?R(.4,.46):R(.54,.6));
+    if(kind==='reader'){reader(x,y1-70,R(385,440),!side1,g2,{back:[m]});tree(side1?x1-190:x0+190,hz+R(90,150),R(300,380),R(420,520),clear([m,g2],[d,l,p]))}
+    else{if(chance(.5))tree(pick([x0+170,x1-170]),hz+40,R(240,300),R(280,360),best(m,[d,a]));openBook(W/2+R(-60,60),y1-R(345,370),R(530,600),R(-.08,.08),{on:g2})}
+    grass(()=>y1+5,34,50,130,best(g2,[d,l]),x0+10,x1-10);grass(()=>y1+5,14,40,110,pick([p,g1,l]),x0+10,x1-10)}}
+
+/* ───────── 3. Margin: sweeping paint, scribbled notes, a highlight ───────── */
+function margin(){
+  fillBg(m);const ang=R(-.55,.55)||.3,bend=R(-190,190),ux=Math.cos(ang),uy=Math.sin(ang);
+  const sweep=(o,bw,col,dry,A=-1150,B=1150)=>{const q=[];for(let i=0;i<=5;i++){const t=mix(A,B,i/5),k=o+bend*Math.sin(i/5*Math.PI*1.4);q.push([W/2+ux*t-uy*k,H/2+uy*t+ux*k])}brush(chance(.5)?q:q.reverse(),bw,col,{dry})};
+  const order=shuffle([a,b,l,d,a,p]);let o=-620;
+  for(const c of order){const bw=R(240,440);sweep(o+bw/2,bw,c,R(.35,.75));if(chance(.7))sweep(o+bw/2+R(-60,60),bw*.5,pick([c,m,m]),R(.7,.95));o+=bw+R(0,110);if(o>620)break}
+  for(let i=RI(1,3);i--;)sweep(R(-420,420),R(55,110),pick([d,l,w,p]),R(.7,1),R(-1000,-200),R(200,1000));
+  // a clear patch of main color keeps the note readable
+  const left=chance(.5),s=R(42,52),nl=3,nw=R(820,1000),nx=left?R(120,180):W-nw-R(110,170),ny=chance(.5)?R(200,240):H-2*s*3.1-R(120,160),ink=best(m,[d,l,w]);
+  for(let i=0;i<nl+1;i++)brush([[nx-R(50,110),ny-s+i*s*3.1],[nx+nw/2,ny-s+i*s*3.1+R(-10,10)],[nx+nw+R(30,130),ny-s+i*s*3.1]],s*4.6,m,{dry:.36,fray:.1});
+  const hl=RI(0,1),wd=[];for(let i=0;i<nl;i++)wd.push(nw*(i===nl-1?R(.3,.6):R(.75,1)));
+  const hp=seen(ink,[p,a,b],.3);brush([[nx-18,ny+hl*s*3.1-s*.5],[nx+wd[hl]/2,ny+hl*s*3.1-s*.6],[nx+wd[hl]+25,ny+hl*s*3.1-s*.4]],s*2.3,hp,{dry:.34,fray:.03});
+  stamp(c=>{c.lineWidth=s*.29;const kind=pick(['loops','zigzag','waves']);for(let i=0;i<nl;i++)scribble(c,nx,ny+i*s*3.1,wd[i],s,kind)},ink,{soft:0,rough:.6,wob:2})}
+
+/* ───────── flowers, shared by two modes ───────── */
+const FL=['round','daisy','tulip','open'];
+// returns layers: [colorSlot, draw]
+function bloom(kind,r){
+  const n=kind==='daisy'?RI(9,13):RI(5,6),q=R(0,TAU),j=Array.from({length:16},()=>R(.88,1.14));
+  const petals=(c,f,len,wd,k)=>{for(let i=0;i<n;i++){if(!f(i))continue;c.save();c.rotate(q+i/n*TAU);c.beginPath();c.ellipse(r*k,0,r*len*j[i],r*wd*j[i+1],0,0,TAU);c.fill();c.restore()}};
+  if(kind==='round')return[[0,c=>petals(c,i=>i%2===0,.42,.37,.62)],[1,c=>petals(c,i=>i%2,.42,.37,.62)],[2,c=>{c.beginPath();c.arc(0,0,r*.27,0,TAU);c.fill()}]];
+  if(kind==='daisy')return[[0,c=>petals(c,()=>1,.42,.13,.6)],[2,c=>{c.beginPath();c.arc(0,0,r*.3,0,TAU);c.fill()}]];
+  if(kind==='open')return[[0,c=>petals(c,()=>1,.5,.42,.5)],[1,c=>petals(c,()=>1,.26,.15,.4)],[2,c=>{c.beginPath();c.arc(0,0,r*.18,0,TAU);c.fill()}]];
+  if(kind==='tulip')return[[0,c=>{c.beginPath();c.moveTo(0,r*.75);c.bezierCurveTo(-r,r*.6,-r*.8,-r*.4,-r*.62,-r*.95);c.lineTo(-r*.28,-r*.35);c.lineTo(0,-r*1.05);c.lineTo(r*.28,-r*.35);c.lineTo(r*.62,-r*.95);c.bezierCurveTo(r*.8,-r*.4,r,r*.6,0,r*.75);c.fill()}],[1,c=>{c.beginPath();c.ellipse(0,0,r*.24,r*.66,0,0,TAU);c.fill()}]];
+  return[[0,c=>{c.beginPath();c.moveTo(-r*.85,r*.15);c.quadraticCurveTo(0,-r*1.5,r*.85,r*.15);c.quadraticCurveTo(0,r*.5,-r*.85,r*.15);c.fill()}],[1,c=>{c.lineWidth=r*.09;for(let i=-3;i<=3;i++){c.beginPath();c.moveTo(i*r*.06,-r*.5);c.lineTo(i*r*.24,r*.22);c.stroke()}}]]}
+function blade(c,x,y,len,bw,tilt,k=1){const tx=x+Math.sin(tilt)*len,ty=y-Math.cos(tilt)*len,nx=Math.cos(tilt)*bw*k,ny=Math.sin(tilt)*bw*k,e=k<1?.9:1,ex=mix(x,tx,e),ey=mix(y,ty,e),cx=mix(x,tx,.5)-Math.sin(tilt)*0,cy=mix(y,ty,.5);
+  c.beginPath();c.moveTo(x-nx*.3,y-ny*.3);c.quadraticCurveTo(cx-nx,cy-ny,ex,ey);c.quadraticCurveTo(cx+nx,cy+ny,x+nx*.3,y+ny*.3);c.fill()}
+function flower(x,y,hx,hy,r,cols,o={}){
+  const kind=o.kind??pick(FL),layers=bloom(kind,r),k=R(-.25,.25)*(y-hy),turn=kind==='tulip'||kind==='bell'?clamp((hx-x)/(y-hy),-.4,.4):0;
+  const st={soft:clamp(r/16|0,1,8),rough:1.15,wob:r*.07},sw=o.stem??r*.18;
+  const stem=c=>{c.lineWidth=sw;c.beginPath();c.moveTo(x,y);c.bezierCurveTo(x+k,mix(y,hy,.4),hx-k*.4,mix(y,hy,.7),hx,hy);c.stroke()};
+  const lv=o.leaf===false?[]:[[-1,R(.45,.75),R(.14,.34)],[1,R(.4,.7),R(.14,.4)]].slice(0,RI(1,2)).map(q=>[q[0],q[1]*(y-hy),q[2]]),lw=r*R(.24,.36);
+  const leaves=(c,s)=>{for(const q of lv)blade(c,x+q[0]*sw*.4,y,q[1],lw,q[0]*q[2],s)};
+  const at=c=>{c.translate(hx,hy);c.rotate(turn)},pad=r*1.5,box=[Math.min(x,hx)-Math.max(pad,(y-hy)*.5),hy-pad,Math.max(x,hx)+Math.max(pad,(y-hy)*.5),H];
+  if(o.shadow!=null){const s=r*.13;stamp(c=>{c.translate(-s,s*.5);stem(c);leaves(c,1.05);c.save();at(c);for(const[,f]of layers)f(c);c.restore()},o.shadow,{...st,box})}
+  stamp(c=>{stem(c);leaves(c,1)},cols[3],{...st,box});
+  if(lv.length)stamp(c=>leaves(c,.45),cols[4],{...st,box,den:.8});
+  for(const[s,f]of layers)stamp(c=>{at(c);f(c)},cols[s],{...st,box:[hx-pad,hy-pad,hx+pad,hy+pad]});
+  stamp(c=>{at(c);layers[0][1](c)},cols[1],{...st,box:[hx-pad,hy-pad,hx+pad,hy+pad],den:.14})}
+
+/* ───────── 4. Flowers: chalky stems growing out of a book ───────── */
+function flowers(){
+  fillBg(m);const sh=best(m,[d,w]),use=[a,l,p,b,w].filter(c=>gap(c,m)>.1);while(use.length<4)use.push(l,p,w);
+  const book=chance(.55),by=H-R(225,250),bs=R(440,500),n=book?3:RI(1,3),cx=W*(book?pick([.5,.5,.42,.58]):n===3?.5:pick([.34,.5,.66])),spread=book?R(860,1000):n*R(390,430);
+  const order=shuffle([...Array(n).keys()]),kinds=shuffle(FL);
+  const stemC=seen(m,[b,a,l]),leafIn=seen(stemC,[l,a,w,p]);
+  for(const i of order){
+    const t=n>1?i/(n-1)-.5:0,r=book?R(140,170):n===1?R(270,310):R(190,235),hx=clamp(cx+t*spread+R(-30,30),r*1.2,W-r*1.2),mid=1-Math.abs(t)*1.3,hy=Math.max(r*1.15,mix(H*.46,H*.2,mid)+R(-45,45)+(book?0:R(0,110)));
+    const c0=pick(use),c1=seen(c0,use,.06),c2=seen(c0,[p,d,w,l],.15);
+    flower(book?cx+t*70:cx+t*spread*.75,book?by+30:H+40,hx,hy,r,[c0,c1,c2,stemC,leafIn],{shadow:sh,kind:kinds[i%kinds.length],leaf:!book||Math.abs(t)<.45})}
+  if(book)openBook(cx,by,bs,0,{on:m,cover:seen(m,[p,a,d])});
+  else if(chance(.6))grass(()=>H,26,50,130,stemC)}
+
+/* ───────── 5. Night: rings of light over a garden ───────── */
+function night(){
+  const bg=m;fillBg(bg);
+  const mxx=W*pick([R(.2,.35),.5,R(.65,.8)]),my=H*R(.3,.38),r=R(155,195),ring=seen(m,[a,b],.08),per=R(84,112),src=pick(['moon','moon','crescent','book']),wd=R(.36,.48),q=RI(0,TM),pop=RI(1,2);
+  for(let y=0;y<H;y++)for(let x=0;x<W;x++){
+    const dx=x-mxx,dy=(y-my),D=Math.hypot(dx,dy),an=Math.atan2(dy,dx);if(D<r+per*.45)continue;
+    const u=(D-r+(sm(x+q,y)-.5)*30+(sm(x*3,y*3+q)-.5)*14)/per,k=Math.floor(u),f=Math.abs(u-k-.5)*2;
+    const cut=Math.sin(an*(6+k*5)+k*2.4)>.93?.35:0;
+    if(f+(gr(x+q,y)-.5)*.5+cut<wd+.1)buf[y*W+x]=k===pop&&src!=='book'&&an>-2.6&&an<.4+pop*.1?p:ring}
+  const mo=best(m,[l,w]);
+  if(src==='book'){const gl=seen(m,[p,l,a].filter(c=>c!==ring),.12);stamp(c=>{c.beginPath();c.arc(mxx,my,r*1.12,0,TAU);c.fill()},gl,{soft:4,rough:1,wob:6});openBook(mxx,my-r*.2,r*1.35,0,{on:gl})}
+  else{stamp(c=>{c.beginPath();c.arc(mxx,my,r,0,TAU);c.fill();if(src==='crescent'){c.globalCompositeOperation='destination-out';c.beginPath();c.arc(mxx+r*.48,my-r*.18,r*.86,0,TAU);c.fill()}},mo,{soft:4,rough:1,wob:5});
+    if(src==='moon')stamp(c=>{c.beginPath();c.arc(mxx,my,r*.93,0,TAU);c.fill()},seen(mo,[ring,b,w],.06),{soft:3,rough:1,wob:5,den:.2})}
+  const dk=gap(d,m)>.12?d:best(m,[l,w]),n=RI(3,4),g=x=>H-28+Math.sin(x/170)*12;
+  stamp(c=>{for(let i=0;i<17;i++){const x=R(-20,W+20);blade(c,x,H+20,R(150,330),R(24,42),R(-.55,.55))}},d,{soft:2,rough:1,wob:5});
+  const lit=seen(d,[l,b,a,w],.2);
+  stamp(c=>{for(let i=0;i<5;i++){const x=R(-20,W+20);blade(c,x,H+20,R(120,270),R(18,30),R(-.5,.5))}},seen(m,[b,a,l],.1),{soft:2,rough:1.1,wob:5,den:.8});
+  for(const i of shuffle([...Array(n).keys()])){const x=(i+.5)/n*W+R(-35,35),near=Math.abs(x-mxx)<r*1.6,hy=H-R(300,near?330:500),r2=R(125,160),ok=[l,w,d,p,a,b].filter(c=>gap(c,m)>.17&&gap(c,ring)>.17),c0=ok.length?pick(ok):clear([m,ring],[l,w,d]),c1=seen(c0,[d,l,w,p],.2);
+    flower(x,H+20,x+R(-45,45),hy,r2,[c0,c1,seen(c1,[p,d,w],.15),clear([m,ring],[l,w,d]),seen(clear([m,ring],[l,w,d]),[b,a,p],.12)],{shadow:dk===d?d:null,leaf:chance(.5)})}
+  stamp(c=>below(c,g),d,{soft:3,rough:1.1,wob:8})}
+
+/* ───────── 6. Ripple: one idea spreading across the page ───────── */
+function ripple(){
+  fillBg(m);const ink=best(m,[l,w,d]),kind=pick(['merge','words','moire','page']),q=RI(0,TM),q2=RI(0,TM);
+  if(kind==='moire'){
+    const cx=W*R(.35,.65),cy=H*R(.4,.6),g=R(170,280),an=R(-.5,.5),per=R(9,11.5),A=[cx-Math.cos(an)*g,cy-Math.sin(an)*g],B=[cx+Math.cos(an)*g,cy+Math.sin(an)*g],st=R(.75,1);
+    for(let y=0;y<H;y++)for(let x=0;x<W;x++){
+      const wx=x+(sl(x*.5+q,y*.5)-.5)*54,wy=y+(sl(x*.5,y*.5+q2)-.5)*54,s1=Math.sin(Math.hypot(wx-A[0],(wy-A[1])*st)/per),s2=Math.sin(Math.hypot(wx-B[0],(wy-B[1])*st)/per);
+      const v=s1+s2+(gr(x+q,y+q2)-.5)*.75;if(v>.15)buf[y*W+x]=ink;
+    }
+    const r=R(66,92);for(const P of[A,B])stamp(c=>{c.beginPath();c.arc(P[0],P[1],r,0,TAU);c.fill()},P===A?seen(m,[p,a],.1):ink,{soft:4,rough:1,wob:4});
+    return}
+  if(kind==='page'){                                    // lines of text bending around a found passage
+    const cx=W*R(.36,.64),cy=H*R(.42,.58),rad=R(250,300),per=R(68,82),pull=R(.9,1.1),hot=Math.round(cy/per)+pick([-3,3,-2]),h0=R(.1,.35)*W,h1=h0+R(.35,.55)*W;
+    for(let y=0;y<H;y++)for(let x=0;x<W;x++){
+      const dx=x-cx,dy=y-cy,D=Math.hypot(dx,dy)||1,k=pull*rad*Math.exp(-D*D/(rad*rad*2.6)),yy=y-dy/D*k+(sl(x*.6+q,y*.6)-.5)*34+(sm(x*2+q,y*2)-.5)*5,u=yy/per,n=Math.floor(u),f=Math.abs(u-n-.5)*2;
+      const g=(gr(x+q,y)-.5)*.35,xx=x+n*137+46*Math.sin(x*.017+n*2.3)+30*Math.sin(x*.041+n*5.1),word=((xx%330)+330)%330>34+g*22,open=Math.hypot(dx/1.25,dy)>rad*(.86+g*.08);
+      if(!open)continue;if(n===hot&&x>h0+g*60&&x<h1+g*60&&f+g<.96)buf[y*W+x]=p;
+      if(f+g<.34&&word)buf[y*W+x]=ink}
+    if(chance(.6))openBook(cx,cy-rad*.24,rad*1.15,R(-.12,.12),{on:m});
+    else stamp(c=>{c.beginPath();c.arc(cx,cy,rad*.64,0,TAU);c.fill()},seen(m,[p,l,a]),{soft:6,rough:1,wob:7});
+    return}
+  // merged rings from words, dots or a book
+  const S=[],n=kind==='words'?2:RI(1,3),per=R(66,88),tall=kind==='words';
+  for(let i=0,t=0;i<n&&t<200;t++){const x=R(.2,.8)*W,y=R(.2,.8)*H,s={x,y,w:tall?R(150,270):0,r:tall?34:R(42,62)};if(S.every(o=>Math.hypot(o.x-x,o.y-y)>(tall?430:340))){S.push(s);i++}}
+  const pop=RI(0,2),src=RI(0,S.length-1);
+  for(let y=0;y<H;y++)for(let x=0;x<W;x++){
+    let D=1e9,who=0;const wx=x+(sl(x*.6+q,y*.6)-.5)*60+(sm(x*2+q,y*2)-.5)*9,wy=y+(sl(x*.6,y*.6+q2)-.5)*60+(sm(x*2,y*2+q2)-.5)*9;
+    for(let i=0;i<S.length;i++){const s=S[i],e=Math.hypot(Math.max(Math.abs(wx-s.x)-s.w,0),wy-s.y)-s.r,h=clamp(.5+(D-e)/170,0,1);if(e<D)who=i;D=D>1e8?e:mix(D,e,h)-85*h*(1-h)}
+    const g=(gr(x+q,y+q2)-.5)*.5;
+    if(D+g*9<0){buf[y*W+x]=who===src?p:ink;continue}
+    const u=D/per,k=Math.floor(u),f=Math.abs(u-k-.62)*2;
+    if(f+g<.5)buf[y*W+x]=k===pop&&who===src?p:ink}}
+
+/* ───────── 7. Emblem: cut-paper badges ───────── */
+function emblem(){
+  const lay=pick(['one','three','grid','one']),bg=m;fillBg(bg);
+  const shape=(c,k,r,rot,f)=>{c.beginPath();for(let i=0;i<=120;i++){const t=i/120*TAU;let q;
+      if(k==='diamond'){const u=Math.abs(Math.cos(t)),v=Math.abs(Math.sin(t));q=1.02/Math.pow(Math.pow(u,1.35)+Math.pow(v,1.35),1/1.35)}
+      else if(k==='page'){const u=Math.abs(Math.cos(t))/.84,v=Math.abs(Math.sin(t));q=.98/Math.pow(Math.pow(u,5)+Math.pow(v,5),.2)}
+      else if(k==='circle')q=.95;else q=.88*(1+.14*Math.cos(f*t));
+      c.lineTo(Math.cos(t+rot)*q*r,Math.sin(t+rot)*q*r)}c.fill()};
+  const badge=(x,y,r,ground)=>{
+    const ks=shuffle(['diamond','petal','circle','page','petal']),n=r<300?1:RI(1,2),at=c=>c.translate(x,y),pad=r*1.2,st={box:[x-pad,y-pad,x+pad,y+pad],soft:clamp(r/45|0,2,7),rough:.7,wob:Math.min(r*.03,7)};let on=ground,s=1;
+    for(let i=0;i<n;i++){const c0=i===0&&ground!==m?m:seen(on,[a,b,p,l,d,w,m].filter(c=>c!==ground||i>1),.14),k=ks[i],f=pick([5,6,8]),rot=k==='petal'?R(0,TAU):0;
+      stamp(c=>{at(c);shape(c,k,r*s,rot,f)},c0,st);on=c0;s*=k==='diamond'?.68:R(.7,.78)}
+    const c1=seen(on,[p,d,l,w,a,b],.2),c2=seen(c1,[p,w,l,d].filter(c=>c!==on),.15),q=r*s*.92,sy=pick(['flower','mark','book','eye','quote','flower','book']),P=f=>stamp(c=>{at(c);f(c)},c1,st),Q=f=>stamp(c=>{at(c);f(c)},c2,st);
+    if(sy==='flower'){const n=RI(5,7),o=R(0,1);P(c=>{for(let i=0;i<n;i++){c.beginPath();c.arc(Math.cos(o+i/n*TAU)*q*.55,Math.sin(o+i/n*TAU)*q*.55,q*.36,0,TAU);c.fill()}});Q(c=>{c.beginPath();c.arc(0,0,q*.3,0,TAU);c.fill()})}
+    else if(sy==='mark'){P(c=>{c.beginPath();c.moveTo(-q*.48,-q*.85);c.lineTo(q*.48,-q*.85);c.lineTo(q*.48,q*.9);c.lineTo(0,q*.45);c.lineTo(-q*.48,q*.9);c.fill()});Q(c=>{c.beginPath();c.arc(0,-q*.28,q*.2,0,TAU);c.fill()})}
+    else if(sy==='book')openBook(x,y-q*.2,q*1.1,0,{on,page:seen(on,[w,l,d],.2)});
+    else if(sy==='eye'){P(c=>{c.beginPath();c.moveTo(-q,0);c.quadraticCurveTo(0,-q*1.15,q,0);c.quadraticCurveTo(0,q*1.15,-q,0);c.fill()});Q(c=>{c.beginPath();c.arc(0,0,q*.34,0,TAU);c.fill()})}
+    else P(c=>{for(const k of[-1,1]){c.beginPath();c.arc(k*q*.42,q*.16,q*.32,0,TAU);c.fill();c.beginPath();c.moveTo(k*q*.42-q*.32,q*.16);c.quadraticCurveTo(k*q*.42-q*.34,-q*.5,k*q*.42+q*.2,-q*.64);c.lineTo(k*q*.42+q*.24,-q*.42);c.quadraticCurveTo(k*q*.42,-q*.3,k*q*.42,q*.05);c.fill()}})};
+  if(lay==='one')badge(W/2,H/2,R(400,425),bg);
+  else if(lay==='three')for(const i of[-1,0,1])badge(W/2+i*515,H/2,252,bg);
+  else{const s=H/2,alt=seen(m,[a,b,l,w],.08);for(let y=0;y<2;y++)for(let x=-2;x<3;x++){const cx=W/2+x*s,cy=(y+.5)*s,q=(x+y)&1;if(q)stamp(c=>c.fillRect(cx-s/2,cy-s/2,s,s),alt,{box:[cx-s*.6,cy-s*.6,cx+s*.6,cy+s*.6],soft:3,rough:.8,wob:6});badge(cx,cy,s*.42,q?alt:m)}}}
+
+/* ───────── 8. Shelf: gouache spines ───────── */
+function shelf(){
+  fillBg(m);
+  const wall=gap(d,m)<.12?b:pick([d,a,b]);
+  for(let i=RI(1,3);i--;){const y=R(60,H*.6),x=R(-200,W*.5);brush([[x,y],[x+500,y+R(-40,40)],[x+R(800,1400),y+R(-40,40)]],R(120,220),wall,{dry:R(.88,1.05)})}
+  const sy=H-R(95,125),table=seen(m,[d,a,b],.1);
+  if(chance(.55)){const x=W*pick([.2,.5,.8]),r=R(220,290);stamp(c=>{c.beginPath();c.arc(x,H*.36,r,0,TAU);c.fill()},seen(m,[p,l,a],.1),{soft:7,rough:1,wob:9})}
+  stamp(c=>c.fillRect(-20,sy,W+40,H),table,{soft:3,rough:1,wob:6});
+  for(let i=2;i--;){const y=R(sy+30,H);brush([[-50,y],[W/2,y+R(-8,8)],[W+50,y]],R(12,34),seen(table,[m,a,b,l],.05),{dry:R(.8,1)})}
+  let last=-1;const col=()=>{const c=pick([a,b,l,p,w,d].filter(c=>c!==last&&gap(c,m)>.07));return last=c??l};
+  const volume=(x,y,bw,bh,rot)=>{                      // x,y = bottom left corner
+    const c0=col(),c1=seen(c0,[d,l,w,p,m],.22),at=c=>{c.translate(x,y);c.rotate(rot)},ex=bh*Math.abs(Math.sin(rot))+30,box=[x-ex-bw,y-bh-bw-30,x+bw+ex+bh*(Math.abs(rot)>1?1:0),y+bw+30],st={box,soft:3,rough:.9,wob:5};
+    const M=stamp(c=>{at(c);c.fillRect(1,-bh,bw-2,bh)},c0,{...st,mask:true});
+    const q=u=>[x+Math.cos(rot)*u[0]-Math.sin(rot)*u[1],y+Math.sin(rot)*u[0]+Math.cos(rot)*u[1]];
+    brush([q([bw*.2,0]),q([bw*.2,-bh/2]),q([bw*.25,-bh])],bw*R(.25,.5),seen(c0,[d,m,a,b],.05),{dry:R(.8,1),clip:M});
+    const t=pick(['bands','lines','label','dot']);
+    stamp(c=>{at(c);const k=Math.min(bw*.16,20);
+      if(t==='bands')for(const u of[.12,.86])c.fillRect(0,-bh*u-k/2,bw,k);
+      if(t==='lines'){c.lineWidth=bw*.13;c.setLineDash([bw*R(.8,1.2),bw*.34]);for(const u of[.5]){c.beginPath();c.moveTo(bw*u,-bh*.82);c.lineTo(bw*u,-bh*R(.3,.45));c.stroke()}}
+      if(t==='label'){c.fillRect(bw*.17,-bh*.8,bw*.66,bh*.26);c.fillRect(0,-bh*.12,bw,k)}
+      if(t==='dot'){c.beginPath();c.arc(bw/2,-bh*.8,bw*.25,0,TAU);c.fill();c.lineWidth=k*.8;c.beginPath();c.moveTo(bw/2,-bh*.62);c.lineTo(bw/2,-bh*.2);c.stroke()}
+    },c1,{...st,soft:1,wob:3,clip:M})};
+  const row=(x,end)=>{while(x<end-75){const bw=Math.min(R(95,180),end-x),bh=R(430,690);volume(x,sy+3,bw,bh,0);x+=bw+R(1,5)}return x};
+  const stack=(x,n)=>{let y=sy+2,wmax=0;for(let i=0;i<n;i++){const t=R(92,122),len=R(480,590)-i*14;volume(x+(590-len)/2+R(-14,14),y-t,t,len,Math.PI/2);y-=t+1;wmax=Math.max(wmax,len)}return y};
+  const vase=(x,y)=>{const vc=seen(m,[w,l,p,a]),fs=[seen(m,[p,l,a,w]),seen(m,[w,l,a,b]),d],n=RI(1,2);for(let i=0;i<n;i++)flower(x,y-150,x+(n>1?(i-.5)*R(190,220):R(-20,20)),y-R(330,380),n>1?R(88,104):R(110,130),[fs[0],fs[1],seen(fs[0],[d,p,w],.2),seen(m,[b,a,d]),l],{leaf:false,stem:17});
+    stamp(c=>{c.translate(x,y);c.scale(1.4,1.4);c.beginPath();c.moveTo(-30,-145);c.lineTo(30,-145);c.bezierCurveTo(22,-110,80,-90,54,0);c.lineTo(-54,0);c.bezierCurveTo(-80,-90,-22,-110,-30,-145);c.fill()},vc,{box:[x-140,y-240,x+140,y+15],soft:3,rough:1,wob:5})};
+  const cup=(x,y)=>stamp(c=>{c.translate(x,y);c.scale(1.9,1.9);c.fillRect(-48,-82,96,82);c.lineWidth=14;c.beginPath();c.arc(52,-45,23,-1.5,1.5);c.stroke()},seen(m,[w,p,l]),{box:[x-120,y-190,x+190,y+12],soft:4,rough:.9,wob:4});
+  const k=pick(['row','mixed','mixed','stack']);
+  if(k==='row'){row(-30,W*.6);const e=W*.6;volume(e+30,sy-4,112,560,.2);row(W*.79,W+120)}
+  else if(k==='mixed'){const f=chance(.5),e=row(f?W*.57:-40,f?W+60:W*.41),sx=f?60:W-650,top=stack(sx,RI(2,3));if(f)volume(W*.57-222,sy-2,104,530,.2);else volume(e+118,sy-2,104,530,-.2);chance(.6)?vase(sx+295,top+4):cup(sx+275,top+4)}
+  else{const x=W*.5-295,top=stack(x,RI(2,3));if(chance(.6))openBook(W/2,top-158,285,0,{on:m});else cup(W/2-20,top+4);vase(W*.15,sy+8);row(W*.8,W+60)}
+  if(chance(.7)){const x=R(.15,.85)*W,c0=seen(table,[p,l,w],.2);stamp(c=>{c.beginPath();c.moveTo(x,sy-8);c.lineTo(x+58,sy-8);c.lineTo(x+58,sy+84);c.lineTo(x+29,sy+56);c.lineTo(x,sy+84);c.fill()},c0,{box:[x-20,sy-30,x+90,sy+120],soft:2,rough:.8,wob:3})}}
+
+/* ───────── render ───────── */
+const MODES={Fields:fields,Postcard:postcard,Margin:margin,Flowers:flowers,Night:night,Ripple:ripple,Emblem:emblem,Shelf:shelf};
+function despeckle(){for(let y=1;y<H-1;y++)for(let x=1;x<W-1;x++){const i=y*W+x,c=buf[i];if(buf[i-1]!==c&&buf[i+1]!==c&&buf[i-W]!==c&&buf[i+W]!==c)buf[i]=buf[i-1]}
+  for(let y=0;y<H;y++)buf[y*W+W-1]=buf[y*W+W-2];for(let x=0;x<W;x++)buf[(H-1)*W+x]=buf[(H-2)*W+x]}
+const view=document.getElementById('view'),vx=view.getContext('2d');
+function render(s){
+  setTheme(s.color,s.seed);rnd=mulberry(s.seed);(s.style==='collage'?COLLAGE.draw(s.mode):s.style==='papercut'?PAPERCUT.draw(s.mode):MODES[s.mode]());despeckle();
+  const im=vx.createImageData(W,H),u=new Uint32Array(im.data.buffer),c=pal.map(h=>{const[r,g,b]=rgb(h);return(255<<24|b<<16|g<<8|r)>>>0});
+  for(let i=0;i<N;i++)u[i]=c[buf[i]];vx.putImageData(im,0,0)}
+
+/* ───────── vector: trace color areas into real paths ───────── */
+function trace(){
+  const cnt=new Array(7).fill(0);for(let i=0;i<N;i++)cnt[buf[i]]++;
+  const bg=cnt.indexOf(Math.max(...cnt)),out=Array.from({length:7},()=>[]),seenE=new Uint8Array(N);
+  const DX=[1,0,-1,0],DY=[0,1,0,-1],at=(x,y,c)=>x>=0&&y>=0&&x<W&&y<H&&buf[y*W+x]===c;
+  for(let y0=0;y0<H;y0++)for(let x0=0;x0<W;x0++){
+    const i0=y0*W+x0,c=buf[i0];if(c===bg||seenE[i0]||(y0&&buf[i0-W]===c))continue;
+    let x=x0,y=y0,k=0,px=x0*2+1,py=y0*2,lx=0,ly=0,s='M'+px+' '+py+'l',first=true;
+    do{
+      if(k===0)seenE[y*W+x]=1;
+      x+=DX[k];y+=DY[k];
+      const r=k===0?at(x,y,c):k===1?at(x-1,y,c):k===2?at(x-1,y-1,c):at(x,y-1,c);
+      const f=k===0?at(x,y-1,c):k===1?at(x,y,c):k===2?at(x-1,y,c):at(x-1,y-1,c);
+      const q=!r?(k+1)&3:f?(k+3)&3:k,vx=DX[k]+DX[q],vy=DY[k]+DY[q];
+      if(lx*vy===ly*vx&&lx*vx+ly*vy>0){lx+=vx;ly+=vy}
+      else{if(lx||ly){s+=(first||lx<0?'':' ')+lx+(ly<0?'':' ')+ly;first=false}lx=vx;ly=vy}
+      k=q;
+    }while(x!==x0||y!==y0||k!==0);
+    out[c].push(s+'z')}
+  return{bg,paths:out.map(q=>q.join(''))}}
+function toSVG(){const t=trace();
+  return`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${W*2} ${H*2}" width="${W}" height="${H}"><path fill="${pal[t.bg]}" d="M0 0h${W*2}v${H*2}H0z"/>`+
+    t.paths.map((q,i)=>q&&`<path fill="${pal[i]}" stroke="${pal[i]}" stroke-width=".8" fill-rule="evenodd" d="${q}"/>`).join('')+'</svg>'}
+function toPNG(){const t=trace(),c=document.createElement('canvas');c.width=2560;c.height=1440;const x=c.getContext('2d');
+  x.fillStyle=pal[t.bg];x.fillRect(0,0,2560,1440);x.scale(.8,.8);x.lineWidth=.8;
+  t.paths.forEach((q,i)=>{if(!q)return;const P=new Path2D(q);x.fillStyle=x.strokeStyle=pal[i];x.fill(P,'evenodd');x.stroke(P)});
+  return new Promise(r=>c.toBlob(r,'image/png'))}
+
+/* ═════════ shared by the vector styles ═════════ */
+// main: [line, form, mark, second tone]
+const LT={
+ navy:['sky sky peri peri','sky cream clay peri','peri sky ochre peri'],
+ peri:['sky sky navy navy','paper cream navy navy','sky paper ink navy'],
+ pine:['teal mist teal teal','teal cream ochre teal','mist mist clay teal'],
+ teal:['mist mist pine pine','paper cream pine pine','mist paper navy pine'],
+ moss:['sage oat sage sage','oat cream ochre sage','sage cream clay sage'],
+ sage:['oat oat moss moss','cream cream pine pine','oat cream umber moss'],
+ ochre:['cream cream brown brown','cream paper moss moss','cream cream wine wine'],
+ clay:['peach peach umber umber','peach cream wine wine','peach paper ink umber'],
+ brown:['peach cream ochre ochre','peach peach umber umber','cream cream ochre clay'],
+ wine:['clay peach clay clay','peach peach ochre clay','clay cream clay clay'],
+ ink:['paper paper clay clay','sky sky peri peri','oat oat sage sage','paper cream ochre ochre'],
+ paper:['ink ink clay clay','navy navy peri peri','pine pine teal teal','wine wine clay clay']};
+const lumOf=h=>{const c=rgb(h);return(c[0]*.3+c[1]*.59+c[2]*.11)/255},mixHex=(a,b,t)=>{const x=rgb(a),y=rgb(b);return'#'+x.map((v,i)=>Math.round(mix(v,y[i],t)).toString(16).padStart(2,'0')).join('')};
+/* ═════════ SYMBOLS: one bold mark built from lines whose weight keeps changing ═════════ */
+const SYMBOLS=(()=>{
+const f1=v=>+v.toFixed(1),pt=(...a)=>a.map(f1).join(' '),sm3=t=>{t=clamp(t,0,1);return t*t*(3-2*t)},sgn=()=>pick([-1,1]);
+let S=[];const add=d=>S.push(d);
+const curve=p=>{let o='M'+pt(...p[0]);for(let i=0;i<p.length-1;i++){const a=p[Math.max(i-1,0)],b=p[i],c=p[i+1],e=p[Math.min(i+2,p.length-1)];o+='C'+pt(b[0]+(c[0]-a[0])/6,b[1]+(c[1]-a[1])/6,c[0]-(e[0]-b[0])/6,c[1]-(e[1]-b[1])/6,c[0],c[1])}return o};
+// a line with its own thickness at every point
+const ribbon=(n,P,w)=>{const p=Array.from({length:n+1},(_,i)=>P(i/n)),A=[],B=[];p.forEach((q,i)=>{const a=p[Math.max(0,i-1)],b=p[Math.min(n,i+1)],dx=b[0]-a[0],dy=b[1]-a[1],l=Math.hypot(dx,dy)||1,h=w(i/n)/2;A.push([q[0]-dy/l*h,q[1]+dx/l*h]);B.push([q[0]+dy/l*h,q[1]-dx/l*h])});
+  return curve(A)+curve(B.reverse()).replace('M','L')+'Z'};
+const poly=p=>'M'+p.map(q=>pt(...q)).join('L')+'Z';
+const ringSeg=(x,y,r0,r1,a0,a1)=>{const c=(r,a)=>pt(x+Math.cos(a)*r,y+Math.sin(a)*r),big=Math.abs(a1-a0)>Math.PI?1:0;return`M${c(r1,a0)}A${pt(r1,r1)} 0 ${big} 1 ${c(r1,a1)}L${c(r0,a1)}A${pt(r0,r0)} 0 ${big} 0 ${c(r0,a0)}Z`};
+const circ=(x,y,r)=>`M${pt(x-r,y)}a${pt(r,r)} 0 1 1 ${f1(2*r)} 0a${pt(r,r)} 0 1 1 ${f1(-2*r)} 0Z`;
+const V={
+Wave(){const n=RI(8,11),W=R(980,1180),H=660,g=H/n,f=R(.7,1.15),ph=R(0,TAU),A=R(50,95),s=sgn();
+  for(let i=0;i<n;i++)add(ribbon(22,t=>[(t-.5)*W,-H/2+g*(i+.5)+Math.sin(t*TAU*f+ph)*A],t=>g*mix(.1,.86,s>0?t:1-t)))},
+Ripple(){const n=RI(9,12),W=R(980,1150),H=640,g=H/n,f=RI(4,6),s=sgn(),u=sgn();
+  for(let i=0;i<n;i++)add(ribbon(f*9,t=>{const q=s>0?t:1-t;return[(t-.5)*W,-H/2+g*(i+.5)+Math.sin(t*TAU*f)*g*.62*(1-q)**1.2]},()=>g*mix(.14,.8,(u>0?i:n-1-i)/(n-1))))},
+Shift(){const n=RI(7,9),r=360,g=r/n,a=pick([0,Math.PI/2,Math.PI/4]);
+  for(let k=0;k<n;k++){add(ringSeg(0,0,k*g+g*.04,k*g+g*.54,a,a+Math.PI));add(ringSeg(0,0,k*g+g*.5,k*g+g,a+Math.PI,a+TAU))}},
+Chevron(){const n=RI(7,9),z=pick([2,3,4]),W=R(960,1160),H=600,g=H/n,A=R(70,115),u=sgn();
+  for(let i=0;i<n;i++){const y=-H/2+g*(i+.5),h=g*mix(.14,.86,(u>0?i:n-1-i)/(n-1)),p=Array.from({length:z+1},(_,k)=>[(k/z-.5)*W,y+(k%2?A:-A)/2]);add(poly([...p.map(q=>[q[0],q[1]-h/2]),...p.reverse().map(q=>[q[0],q[1]+h/2])]))}},
+Cube(){const r=365,n=RI(5,6),c=k=>[Math.cos(Math.PI/6+k*Math.PI/3)*r,Math.sin(Math.PI/6+k*Math.PI/3)*r],w=shuffle([.26,.52,.8]),tw=RI(0,1);
+  [[1,3,2],[3,5,4],[5,1,0]].forEach(([a,b],f)=>{const A=c(a),B=c(b),[e1,e2]=tw?[A,B]:[B,A];for(let i=0;i<n;i++){const v0=(i+.5-w[f]/2)/n,v1=(i+.5+w[f]/2)/n,P=(u,v)=>[e1[0]*u+e2[0]*v,e1[1]*u+e2[1]*v];add(poly([P(.04,v0),P(.97,v0),P(.97,v1),P(.04,v1)]))}})},
+Rise(){const n=RI(9,12),W=R(1050,1200),H=380,g=H/n,s=sgn(),D=R(240,300);
+  for(let i=0;i<n;i++)add(ribbon(26,t=>[(t-.5)*W,s*mix(D/2,-D/2,sm3((t-.28)/.44))-H/2+g*(i+.5)],t=>{const q=i/(n-1),e=sm3((t-.2)/.6);return g*(.12+.78*mix(q,1-q,e))}))},
+Blades(){const n=pick([14,16,18]),W=R(1020,1180),H=660,g=W/n,k=pick([2,2,3,4]);
+  for(let i=0;i<n;i++){const x=-W/2+g*(i+.5),up=Math.floor(i/n*k)%2,s=up?1:-1;add(poly([[x-g*.47,s*H/2],[x+g*.47,s*H/2],[x+g*.03,-s*H/2],[x-g*.03,-s*H/2]]))}},
+Turbine(){const n=RI(18,24),r=368,tw=R(.7,1.5)*sgn(),o=R(0,TAU);
+  for(let i=0;i<n;i++)add(ribbon(44,t=>{const q=mix(26,r,t),a=o+i/n*TAU+tw*(1-t)**1.4;return[Math.cos(a)*q,Math.sin(a)*q]},t=>{const b=TAU*mix(26,r,t)/n*.64;return t>.9?b*Math.sqrt(Math.max(0,1-((t-.9)/.1)**2)):b}))},
+Tunnel(){const n=RI(7,9),r=368,g=r/n,a=R(0,TAU),k=R(.35,.6);
+  for(let i=n;i>0;i--){const R0=i*g,q=(r-R0)*k,x=Math.cos(a)*q,y=Math.sin(a)*q,ri=R0-g*.5,s=g*.4;add(circ(x,y,R0)+(ri>4?circ(x+Math.cos(a)*s,y+Math.sin(a)*s,ri):''))}},
+Lens(){const n=pick([9,11]),W=R(1100,1240),H=660,g=H/n,en=R(.1,.3),pl=R(.12,.22);
+  for(let i=0;i<n;i++){const k=i-(n-1)/2,E=t=>sm3(Math.min(t,1-t)/(.5-pl/2));add(ribbon(26,t=>[(t-.5)*W,k*g*mix(en,1,E(t))],t=>g*mix(.07,.82,E(t))))}},
+Cascade(){const n=RI(8,10),W=R(1000,1150),H=660,sx=sgn(),sy=sgn(),gx=W*.56/n,gy=H*.44/n;
+  for(let i=0;i<n;i++){const x=-W/2+gx*(i+.5),y=-H/2+gy*(i+.5),r=R(0,0)+70+(n-i)*7,L1=W/2-x-r,L2=r*Math.PI/2,L3=H/2-y-r,T=L1+L2+L3;
+    add(ribbon(40,t=>{const d=t*T;let p;if(d<L1)p=[W/2-d,y];else if(d<L1+L2){const a=(d-L1)/r;p=[x+r-Math.sin(a)*r,y+r-Math.cos(a)*r]}else p=[x,y+r+d-L1-L2];return[p[0]*sx,p[1]*sy]},t=>mix(gy*.3,gx*.86,sm3((t*T-L1*.5)/(T-L1*.5)))))}},
+Beads(){const n=RI(11,13),r=355,W=r*1.8,g=W/n,a=pick([.5,.62])*sgn(),c=Math.cos(a),q=Math.sin(a),m1=RI(2,3);
+  for(let i=0;i<n;i++){const x=-W/2+g*(i+.5),h=Math.min(r,r*1.5-Math.abs(x)*.95)*.98,u=i&1;add(ribbon(80,t=>{const y=(t*2-1)*h;return[x*c-y*q,x*q+y*c]},t=>g*mix(.14,.88,sm3(.5+2.6*Math.sin(((t*2-1)*h/r*.5*m1+(u?.5:0))*Math.PI*1.2)))))}},
+Swell(){const n=RI(8,10),W=R(1100,1240),H=660,g=H/n,s=sgn()*R(.5,1),w=R(.15,.24);
+  for(let i=0;i<n;i++){const c=.5+(i/(n-1)-.5)*s*.8;add(ribbon(28,t=>[(t-.5)*W,-H/2+g*(i+.5)],t=>g*(.08+.84*Math.exp(-(((t-c)/w)**2)/2))))}},
+Weave(){const c=pick([300,330]),nx=c===300?4:3,n=RI(5,6),o=RI(0,1),g=c/n;
+  for(let y=0;y<2;y++)for(let x=0;x<nx;x++)for(let i=0;i<n;i++){const X=(x-nx/2)*c,Y=(y-1)*c,h=g*mix(.16,.88,((x+y)&2?n-1-i:i)/(n-1));(x+y+o)&1?add(poly([[X,Y+g*(i+.5)-h/2],[X+c,Y+g*(i+.5)-h/2],[X+c,Y+g*(i+.5)+h/2],[X,Y+g*(i+.5)+h/2]])):add(poly([[X+g*(i+.5)-h/2,Y],[X+g*(i+.5)+h/2,Y],[X+g*(i+.5)+h/2,Y+c],[X+g*(i+.5)-h/2,Y+c]]))}},
+Spiral(){const k=RI(4,5),r=345,s=sgn(),o=R(0,TAU),g=r/k;
+  add(ribbon(k*22,t=>{const q=Math.sqrt(t)*r,a=o+s*Math.sqrt(t)*k*TAU;return[Math.cos(a)*q,Math.sin(a)*q]},t=>g*mix(.12,.74,t)))},
+Flow(){const c=R(590,640),n=RI(7,8),g=c/n,s=sgn(),u=sgn();
+  for(let i=0;i<n;i++){const w=g*mix(.16,.86,(u>0?i:n-1-i)/(n-1)),r=g*(i+.5),L=ringSeg(-c,s*c/2,Math.max(.1,r-w/2),r+w/2,s>0?-Math.PI/2:0,s>0?0:Math.PI/2),q=c-r;add(L);
+    add(ringSeg(c,-s*c/2,Math.max(.1,q-w/2),q+w/2,s>0?Math.PI/2:Math.PI,s>0?Math.PI:Math.PI*1.5))}},
+Book(){const n=RI(7,9),W=R(1080,1200)/2,H=470,g=H/n,lf=R(90,130),u=pick([1,1,-1]);
+  for(let i=0;i<n;i++)for(const s of[-1,1])add(ribbon(16,t=>{const q=.012+t*.988;return[s*q*W,70-H/2+g*(i+.5)-Math.sin(Math.pow(q,.62)*Math.PI)*lf-q*24]},()=>g*mix(.13,.84,(u>0?i:n-1-i)/(n-1))))},
+Pages(){const n=pick([9,11,13]),L=690,k=R(.25,.5);
+  for(let i=0;i<n;i++){const u=i/(n-1)*2-1,a=-Math.PI/2+u*1.42;add(ribbon(16,t=>{const b=a-u*k*(1-t),q=14+t*L*(1+Math.abs(u)*.12);return[Math.cos(b)*q,345+Math.sin(b)*q]},t=>(t<.02?3:3+t*L*2.84/n*.62)))}},
+Bookmark(){const c=3,w=R(290,320),gp=R(36,60),H=700,n=RI(8,10),g=H/n,u=RI(0,1);
+  for(let b=0;b<c;b++){const x=(b-1)*(w+gp);for(let i=0;i<n;i++){const h=g*mix(.14,.86,((b+u)&1?n-1-i:i)/(n-1)),y=-H/2+g*(i+.5),dp=w*.36*sm3((i+1)/n*1.2);add(poly([[x-w/2,y-h/2+dp/2],[x,y-h/2-dp/2],[x+w/2,y-h/2+dp/2],[x+w/2,y+h/2+dp/2],[x,y+h/2-dp/2],[x-w/2,y+h/2+dp/2]]))}}}
+};
+const WIDE=['Wave','Ripple','Rise','Swell','Lens','Blades','Chevron','Flow'];
+return{modes:Object.keys(V),svg(s,w,h){
+  const t=LT[s.color],c=t[(s.seed>>>3)%t.length].split(' ').map(n=>K[n]),M=K[s.color],[L,F,P]=c;rnd=mulberry(s.seed);
+  rnd();const flip=false,crop=rnd()<.24,hot=rnd(),gr=pick(['paper','cream','paper']);S=[];V[s.mode]();
+  // ink on the main color, or the main color as ink on paper
+  const G=flip?K[gr]:M,c1=flip?M:F,alt=c.concat(flip?[K.clay,K.ochre,K.peri]:[]).filter(x=>x!==c1&&Math.abs(lumOf(x)-lumOf(G))>.16&&(lumOf(x)>lumOf(G))===(lumOf(c1)>lumOf(G))),c2=alt.includes(P)?P:alt.find(x=>x!==L)??mixHex(c1,G,.42);   // both colors stay on the same side of the ground
+ 
+  const z=crop?(WIDE.includes(s.mode)?1.62:2.1):1,ox=crop?800+R(-160,160):800,oy=crop?450+R(-110,110):450;
+  const hi=hot<.6&&S.length>5?Math.floor(hot/.6*S.length):-1;
+  return`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 900" width="${w}" height="${h}"><path fill="${G}" d="M0 0h1600v900H0z"/><g transform="translate(${f1(ox)} ${f1(oy)}) scale(${z})" fill="${c1}" fill-rule="evenodd">${S.map((d,i)=>`<path d="${d}"${i===hi?` fill="${c2}"`:''}/>`).join('')}</g></svg>`}}
+})();
+
+/* ═════════ LINES: many quiet lines, one marked ═════════ */
+const LINES=(()=>{
+const HW=4,MW=10;                                // the only two line weights
+let LC={},art=[];
+const f1=v=>+v.toFixed(1);
+const hexmix=(a,b,t)=>{const x=rgb(a),y=rgb(b);return'#'+x.map((v,i)=>Math.round(mix(v,y[i],t)).toString(16).padStart(2,'0')).join('')};
+const quiet=()=>hexmix(LC.l,LC.m,.3);                // one flat tone for every quiet line
+// smooth path through points, written as clean cubics
+function curve(p){let o=`M${f1(p[0][0])} ${f1(p[0][1])}`;
+  for(let i=0;i<p.length-1;i++){const a=p[Math.max(i-1,0)],b=p[i],c=p[i+1],e=p[Math.min(i+2,p.length-1)];
+    o+=`C${f1(b[0]+(c[0]-a[0])/6)} ${f1(b[1]+(c[1]-a[1])/6)} ${f1(c[0]-(e[0]-b[0])/6)} ${f1(c[1]-(e[1]-b[1])/6)} ${f1(c[0])} ${f1(c[1])}`}return o}
+const sample=(n,fn)=>Array.from({length:n+1},(_,i)=>fn(i/n));
+const put=s=>art.push(s);
+const stroke=(dd,o={})=>put(`<path d="${dd}" fill="${o.fill??'none'}" stroke="${o.c??quiet()}" stroke-width="${o.w??HW}"${o.o!=null?` opacity="${f1(o.o*10)/10}"`:''}/>`);
+const seg=(x1,y1,x2,y2,o)=>stroke(`M${f1(x1)} ${f1(y1)}L${f1(x2)} ${f1(y2)}`,o);
+const ring=(x,y,r,o)=>put(`<circle cx="${f1(x)}" cy="${f1(y)}" r="${f1(r)}" fill="${o?.fill??'none'}" stroke="${o?.c??quiet()}" stroke-width="${o?.w??HW}"/>`);
+const disc=(x,y,r,c)=>put(`<circle cx="${f1(x)}" cy="${f1(y)}" r="${f1(r)}" fill="${c??LC.f}"/>`);
+const shape=(dd,c)=>put(`<path d="${dd}" fill="${c??LC.f}"/>`);
+const marked=(dd,o)=>stroke(dd,{c:LC.p,w:MW,...o});
+const dot=(x,y,r=22)=>disc(x,y,r,LC.p);
+const L1=h=>{const c=rgb(h);return(c[0]*.3+c[1]*.59+c[2]*.11)/255};
+const pin=(x,y,r=24)=>disc(x,y,r,Math.abs(L1(LC.p)-L1(LC.f))>.22?LC.p:LC.m);      // dot sitting on the form
+const sgn2=()=>pick([-1,1]),third=()=>pick([560,800,1040]);
+const look=()=>{};
+
+const bars=(cx,cy,r,pitch,th,span,c)=>{const n=Math.floor(r/pitch);for(let i=-n;i<=n;i++){const y=i*pitch,h=r*r-y*y;if(h<=0)continue;for(const[u,v]of span(y,Math.sqrt(h)))if(v-u>th)shape('M'+f1(cx+u)+' '+f1(cy+y-th/2)+'H'+f1(cx+v)+'v'+th+'H'+f1(cx+u)+'Z',c)}};
+// what is left of a row after a second circle covers it
+const minus=(dx,dy,R2)=>(y,h)=>{const q=R2*R2-(y-dy)**2;if(q<=0)return[[-h,h]];const b=Math.sqrt(q),o=[];if(dx-b>-h)o.push([-h,Math.min(h,dx-b)]);if(dx+b<h)o.push([Math.max(-h,dx+b),h]);return o};
+const guide=(x1,y1,x2,y2)=>seg(x1,y1,x2,y2,{c:hexmix(LC.m,LC.l,.5)}),edge=(x1,y1,x2,y2)=>seg(x1,y1,x2,y2,{c:hexmix(LC.m,LC.l,.9)});
+const LINE={
+Spiral(){                                            // golden section: bare construction, one curve
+  const PH=(1+Math.sqrt(5))/2,h=R(640,700),w=h*PH,fl=chance(.5),fv=chance(.5),x0=(1600-w)/2,y0=(900-h)/2;let x=x0,y=y0,W1=w,H1=h,main='',end;
+  const X=v=>fl?1600-v:v,Y=v=>fv?900-v:v,sw=fl!==fv?0:1,P=(a,b)=>f1(X(a))+' '+f1(Y(b));
+  guide(0,y0,1600,y0);guide(0,y0+h,1600,y0+h);guide(x0,0,x0,900);guide(x0+w,0,x0+w,900);edge(x0,y0,x0+w,y0);edge(x0,y0+h,x0+w,y0+h);edge(x0,y0,x0,y0+h);edge(x0+w,y0,x0+w,y0+h);
+  for(let i=0;i<8;i++){const k=i%4,s=Math.min(W1,H1);let sx=x,sy=y,c,a,b;if(k===2)sx=x+W1-s;if(k===3)sy=y+H1-s;
+    if(k===0){c=[sx+s,sy+s];a=[-1,0];b=[0,-1]}if(k===1){c=[sx,sy+s];a=[0,-1];b=[1,0]}if(k===2){c=[sx,sy];a=[1,0];b=[0,1]}if(k===3){c=[sx+s,sy];a=[0,1];b=[-1,0]}
+    main+=(i?'':'M'+P(c[0]+a[0]*s,c[1]+a[1]*s))+'A'+f1(s)+' '+f1(s)+' 0 0 '+sw+' '+P(c[0]+b[0]*s,c[1]+b[1]*s);end=[c[0]+b[0]*s,c[1]+b[1]*s];
+    if(i<6){if(k===0)edge(X(sx+s),Y(y),X(sx+s),Y(y+H1));if(k===1)edge(X(x),Y(sy+s),X(x+W1),Y(sy+s));if(k===2)edge(X(sx),Y(y),X(sx),Y(y+H1));if(k===3)edge(X(x),Y(sy),X(x+W1),Y(sy))}
+    if(k===0){x+=s;W1-=s}if(k===1){y+=s;H1-=s}if(k===2)W1-=s;if(k===3)H1-=s}
+  marked(main);disc(X(end[0]),Y(end[1]),28)},
+Moon(){                                              // a crescent set in lines, like text
+  const g=58,cx=pick([700,800,900]),cy=450,r=R(300,325),s=sgn2(),dx=s*r*R(.42,.6),dy=-r*R(.12,.34),q=r*R(.84,.94);look(cx,cy,1100);
+  for(let y=cy-7*g;y<900;y+=g)guide(0,y,1600,y);bars(cx,cy,r,g/2,14,minus(dx,dy,q));disc(cx-s*R(480,560),cy+pick([-3,-2,-1])*g,26,LC.p)},
+Phases(){                                            // a reading, growing
+  const n=5,g=44,r=118,cy=450,hit=RI(1,3),s=sgn2();for(let y=cy-10*g;y<900;y+=g)guide(0,y,1600,y);
+  for(let i=0;i<n;i++){const cx=800+(i-2)*290*s,t=i/(n-1);bars(cx,cy,r,g/2,12,i===n-1?(y,h)=>[[-h,h]]:minus(s*r*(.12+t*1.75),0,r*(1.02+t*.2)),i===hit?LC.p:LC.f)}disc(800-s*580,cy,15,LC.p)},
+Eclipse(){                                           // two readings of the same form
+  const g=52,cx=third(),cy=450,r=R(290,320),s=sgn2(),dx=s*r*R(.55,.8),q=r*R(.62,.78),dy=R(-.3,.3)*r;for(let y=cy-8*g;y<900;y+=g)guide(0,y,1600,y);
+  bars(cx,cy,r,g/2,13,minus(dx,dy,q+16));bars(cx+dx,cy+dy,q,g/2,13,(y,h)=>[[-h,h]],LC.p);disc(cx-s*R(440,470),cy-2*g,24)},
+Sine(){                                              // a wave, and the circle that makes it
+  const r=R(225,255),cy=450,fl=chance(.5),X=v=>fl?1600-v:v,cx=330,x0=cx+r+70,w=1600-x0,per=w/R(1,1.3),a=pick([-.62,-.9,.62,.9]),y=cy+Math.sin(a)*r;
+  guide(0,cy,1600,cy);guide(0,cy-r,1600,cy-r);guide(0,cy+r,1600,cy+r);guide(X(cx),0,X(cx),900);for(let k=0;k<6;k++){const x=x0+k*per/4;if(x<1600)guide(X(x),0,X(x),900)}
+  ring(X(cx),cy,r,{c:hexmix(LC.m,LC.l,.9)});marked(curve(sample(40,t=>[X(x0+t*(w+20)),cy-Math.sin(t*(w+20)/per*TAU)*r])));
+  let sx=0;for(let x=per*.02;x<per*1.2;x+=2)if(Math.abs(cy-Math.sin(x/per*TAU)*r-y)<4){sx=x0+x;break}
+  edge(X(cx),cy,X(cx+Math.cos(a)*r),y);edge(X(cx+Math.cos(a)*r),y,X(sx),y);disc(X(cx+Math.cos(a)*r),y,24);disc(X(sx),y,24,LC.p)},
+Span(){                                              // three arcs that always agree
+  const R0=R(470,510),cy=R(690,730),cx=800,k=pick([.382,.618]),a=cx-R0,b=cx+R0,c=mix(a,b,k),h=Math.sqrt((c-a)*(b-c)),half=(u,v)=>'M'+f1(u)+' '+f1(cy)+'A'+f1((v-u)/2)+' '+f1((v-u)/2)+' 0 0 1 '+f1(v)+' '+f1(cy);
+  guide(0,cy,1600,cy);for(const x of[a,c,b])guide(x,0,x,900);guide(0,cy-R0,1600,cy-R0);guide(0,cy-h,1600,cy-h);
+  stroke(half(a,c),{c:hexmix(LC.m,LC.l,.9)});stroke(half(c,b),{c:hexmix(LC.m,LC.l,.9)});edge(a,cy,c,cy-h);edge(c,cy-h,b,cy);marked(half(a,b));disc(c,cy-h,28);disc(c,cy,15,LC.p)},
+Strings(){                                           // straight lines that agree on a curve
+  const n=pick([36,42,48]),m2=pick([2,2,3]),r=R(345,370),cx=third(),cy=450,o=pick([0,Math.PI/2,Math.PI,-Math.PI/2]),P=i=>[cx+Math.cos(o+i/n*TAU)*r,cy+Math.sin(o+i/n*TAU)*r],hit=RI(5,Math.floor(n*.4));look(cx,cy,800);
+  guide(0,cy,1600,cy);guide(cx,0,cx,900);ring(cx,cy,r,{c:hexmix(LC.m,LC.l,.9)});for(let i=1;i<n;i++)if(i!==hit&&(i*(m2-1))%n)seg(...P(i),...P(i*m2%n),{c:hexmix(LC.m,LC.l,.62)});
+  seg(...P(hit),...P(hit*m2%n),{c:LC.p,w:MW});disc(...P(hit),24);disc(...P(hit*m2%n),24,LC.p)},
+Horizon(){                                           // lines bend into latitudes as they cross the form
+  const cx=third(),cy=450,r=R(250,300),g=pick([50,56,64]),n=Math.ceil(450/g),k=R(.16,.3),hit=pick([-2,-1,1,2]),side=cx>800?-1:cx<800?1:pick([-1,1]);look(cx,cy);
+  disc(cx,cy,r);
+  for(let i=-n;i<=n;i++){const dy=i*g,y=cy+dy;if(Math.abs(dy)>=r-4){seg(-10,y,1610,y);continue}
+    const h=Math.sqrt(r*r-dy*dy),me=i===hit;
+    for(const s of[-1,1]){const on=me&&s===side;seg(s<0?-10:cx+h,y,s<0?cx-h:1610,y,on?{c:LC.p,w:MW}:{})}
+    const top=dy*(1+k),lim=Math.abs(top)<r*.97;
+    if(lim)stroke(`M${f1(cx-h)} ${f1(y)}Q${f1(cx)} ${f1(cy+dy*(1+2*k))} ${f1(cx+h)} ${f1(y)}`,{c:LC.m,w:HW})}
+  const dy=hit*g,h=Math.sqrt(r*r-dy*dy);dot(side<0?mix(0,cx-h,R(.35,.6)):mix(1600,cx+h,R(.35,.6)),cy+dy)},
+Terrain(){                                           // ridgelines, nearer ones hide farther ones
+  const n=RI(12,14),c1=R(500,1100),c2=c1+pick([-1,1])*R(330,430),w1=R(130,175),w2=R(110,170),A=R(250,320),B=A*R(.35,.55),hit=RI(5,8),top=R(250,290),g=(900-top)/(n-1.2);look(c1,420);
+  for(let i=0;i<n;i++){const t=i/(n-1),e=Math.sin(Math.PI*clamp(t*.9+.12,0,1)),f=x=>top+i*g-A*e*Math.exp(-(((x-c1-(t-.5)*90)/w1)**2)/2)-B*e*Math.exp(-(((x-c2+(t-.5)*120)/w2)**2)/2);
+    const p=sample(44,u=>[-20+u*1640,f(-20+u*1640)]),dd=curve(p);shape(dd+'V920H-20Z',LC.m);
+    if(i===hit){marked(dd);const q=p.reduce((a,b)=>b[1]<a[1]?b:a);dot(q[0],q[1])}else stroke(dd)}},
+Arch(){                                              // a doorway with depth
+  const n=RI(6,7),cx=third(),base=920,w=R(112,135),st=R(62,74),sx=pick([-1,1])*R(0,24),spring=R(470,520);look(cx,spring+60,820);
+  const arch=(x,r,y)=>`M${f1(x-r)} ${base}V${f1(y)}A${f1(r)} ${f1(r)} 0 0 1 ${f1(x+r)} ${f1(y)}V${base}`;
+  for(let i=n+6;i>0;i--)stroke(arch(cx+sx*i,w+st*i,spring-i*4));
+  shape(arch(cx,w,spring)+'Z');const k=RI(2,3);marked(arch(cx+sx*k,w+st*k,spring-k*4));pin(cx,spring+10,28)},
+Slice(){                                             // a sphere read line by line
+  const cx=pick([620,800,980]),cy=450,r=R(310,345),n=pick([11,13]),g=2*r/n,A=R(50,95),ph=R(0,TAU),fq=R(.7,1.15),hit=RI(3,n-4),gap=R(11,15);look(cx,cy);
+  for(let i=-4;i<=n+4;i++){const y=cy-r+i*g;if(y>0&&y<900&&(i<=0||i>=n||true))seg(-10,y,1610,y)}
+  for(let i=0;i<n;i++){const y0=-r+i*g+gap,y1=-r+(i+1)*g-gap,a=Math.sqrt(Math.max(0,r*r-y0*y0)),b=Math.sqrt(Math.max(0,r*r-y1*y1)),x=cx+Math.sin(i/n*TAU*fq+ph)*A*(i===hit?1.9:1);
+    shape(`M${f1(x-a)} ${f1(cy+y0)}H${f1(x+a)}A${f1(r)} ${f1(r)} 0 0 1 ${f1(x+b)} ${f1(cy+y1)}H${f1(x-b)}A${f1(r)} ${f1(r)} 0 0 1 ${f1(x-a)} ${f1(cy+y0)}Z`,i===hit?LC.p:LC.f)}},
+Book(){
+  if(chance(.5)){                                    // pages fanning open, seen from the edge
+    const cx=800,by=R(690,730),n=RI(9,11),len=R(600,660),hs=pick([-1,1]),hk=RI(3,n-4);look(cx,by-120,850);
+    const page=(s,k)=>{const t=k/(n-1),a=mix(.1,1.36,Math.pow(t,.92)),L=len*mix(1,.83,t),b=a+mix(.62,.2,t);return`M${cx} ${f1(by)}C${f1(cx+s*Math.cos(b)*L*.3)} ${f1(by-Math.sin(b)*L*.42)} ${f1(cx+s*Math.cos(a+.16)*L*.62)} ${f1(by-Math.sin(a+.16)*L*.72)} ${f1(cx+s*Math.cos(a)*L)} ${f1(by-Math.sin(a)*L)}`};
+    for(const s of[-1,1])for(let k=0;k<n;k++)if(!(s===hs&&k===hk))stroke(page(s,k),k===0?{c:LC.f,w:MW}:{});
+    const dd=page(hs,hk);marked(dd);const e=dd.split(' ').slice(-2).map(Number);dot(e[0],e[1]);disc(cx,by,17);seg(-10,by+74,1610,by+74)
+  }else{                                             // an open spread with one marked passage
+    const cx=800,w=R(540,590),y0=R(170,190),h=R(500,530),lift=R(46,62),n=RI(6,7),hs=pick([-1,1]),hk=RI(1,n-2);look(cx,450,900);
+    const pg=(s,y,u0,u1)=>{const P=u=>[cx+s*u*w,y-Math.sin(Math.pow(u,.7)*Math.PI)*lift+u*6];return curve(sample(10,t=>P(mix(u0,u1,t))))};
+    for(let k=3;k>0;k--)for(const s of[-1,1])stroke(pg(s,y0+h+k*17,0,1+k*.018),{o:1-k*.2});
+    for(const s of[-1,1]){const q=sample(12,u=>[cx+s*u*w,y0-Math.sin(Math.pow(u,.7)*Math.PI)*lift+u*6]);shape(curve(q)+`L${f1(cx+s*w)} ${f1(y0+h+6)}`+curve(q.slice().reverse().map(v=>[v[0],v[1]+h])).replace('M','L')+'Z',s===hs?LC.f:LC.m);
+      stroke(curve(q)+`V${f1(y0+h+6)}`+curve(q.slice().reverse().map(v=>[v[0],v[1]+h])).replace('M','L'),{c:s===hs?LC.f:quiet()});
+      for(let k=0;k<n;k++){const y=y0+96+k*(h-150)/(n-1),me=s===hs&&k===hk,e=k===n-1?.5:.86;stroke(pg(s,y,.14,e),me?{c:LC.p,w:MW*1.5}:{c:s===hs?LC.m:quiet()})}}
+    shape(`M${cx-15} ${f1(y0-6)}H${cx+15}V${f1(y0+h+104)}L${cx} ${f1(y0+h+84)}L${cx-15} ${f1(y0+h+104)}Z`,LC.p)}},
+Current(){                                           // a current parting around a thought
+  const g=pick([54,60,66]),n=Math.ceil(1700/g),stone=chance(.65),cx=third(),cy=R(400,500),r=R(125,165),A=stone?R(10,24):R(36,56),f=R(1,1.5),ph=R(0,TAU),lag=R(.1,.2);look(cx,cy);
+  const hit=stone?pick([-1,0]):RI(-5,5);
+  for(let i=-n;i<=n;i++){const x0=cx+(i+.5)*g;if(x0<-120||x0>1720)continue;
+    const X=y=>{let x=x0;if(stone){const dx=x0-cx,v=(y-cy)/r;x=cx+Math.sign(dx)*Math.sqrt(dx*dx+r*r*1.7*Math.exp(-v*v/2.5))}
+      return x+Math.sin(y/900*TAU*f+ph+i*lag)*A*(stone?Math.min(1,Math.abs(y-cy)/420)**2:1)};
+    const dd=curve(sample(22,t=>[X(-20+t*940),-20+t*940]));i===hit?marked(dd):stroke(dd);
+    if(i===hit&&!stone){const y=R(250,650);dot(X(y),y)}}
+  if(stone)disc(cx,cy,r)},
+Thread(){                                            // a ribbon of notes turning over itself
+  const n=pick([11,13]),wd=R(150,190),tw=R(1.1,1.6),ph=R(0,TAU),A=R(70,130),q=R(0,TAU),hit=RI(1,n-2);look(800,450,950);
+  const yc=x=>450+Math.sin(x/1600*Math.PI*1.7+q)*A,w=x=>wd*Math.cos(x/1600*Math.PI*tw*1.3+ph);
+  let md;for(let i=0;i<n;i++){const k=i/(n-1)*2-1,Y=x=>yc(x)+w(x)*k+Math.sin(x/1600*Math.PI*tw*1.3+ph)*wd*.42*(1-k*k),dd=curve(sample(30,t=>[-20+t*1640,Y(-20+t*1640)]));if(i===hit)md=[dd,Y];else stroke(dd)}
+  marked(md[0]);const x=R(420,1180);dot(x,md[1](x));},
+Rays(){                                              // scattered rays, one of them arrives
+  const fl=chance(.5),X=x=>fl?1600-x:x,ox=150,oy=R(735,770),r=R(135,170),cx=R(1010,1130),cy=R(290,350),n=RI(19,23),a0=-.04,a1=1.62;look(X(cx),cy,1000);
+  const ca=Math.atan2(oy-cy,cx-ox);
+  for(let i=0;i<n;i++){const a=mix(a0,a1,i/(n-1)),ux=Math.cos(a),uy=-Math.sin(a),b=(cx-ox)*ux+(cy-oy)*uy,dd=Math.hypot(cx-ox,cy-oy)**2-b*b;if(Math.abs(a-ca)<.035)continue;
+    const L=dd<(r+1)**2?b-Math.sqrt((r+1)**2-dd):1900;seg(X(ox+ux*70),oy+uy*70,X(ox+ux*L),oy+uy*L)}
+  disc(X(cx),cy,r);seg(X(ox),oy,X(cx),cy,{c:LC.p,w:MW});dot(X(ox),oy,22);pin(X(cx),cy,22)},
+Dusk(){                                              // a rising form above, its echo below
+  const cx=third(),hy=R(520,560),r=R(270,320),g=pick([36,40,44]),n=Math.floor(r/g);look(cx,hy);
+  for(let i=-n;i<=n;i++){const h=Math.sqrt(r*r-(i*g)**2);if(h>40)put(`<path d="M${f1(cx+i*g)} ${f1(hy-30)}V${f1(hy-h)}" stroke="${LC.f}" stroke-width="15"/>`)}
+  seg(-10,hy,1610,hy,{c:LC.p,w:MW});const st=R(0,TAU);
+  for(let j=1,y=hy+34;y<900;j++,y+=30+j*5){const t=(y-hy)/(900-hy),hw=r*(1-t*.55)*(.82+.18*Math.sin(j*1.9+st)),ox=Math.sin(j*1.3+st)*18;seg(-10,y,1610,y);
+    put(`<path d="M${f1(cx-hw+ox)} ${f1(y)}H${f1(cx+hw+ox)}" stroke="${LC.f}" stroke-width="${f1(13*(1-t*.45))}"/>`)}
+  dot(cx+(cx>800?-1:cx<800?1:pick([-1,1]))*R(r+110,r+260),hy)},
+Modules(){                                           // a page grid assembling itself
+  const c=240,x0=80,y0=90,cells=[];for(let y=0;y<3;y++)for(let x=0;x<6;x++)cells.push([x,y]);look(800,450,1000);
+  for(let i=0;i<=6;i++)seg(x0+i*c,-10,x0+i*c,910);for(let i=0;i<=3;i++)seg(-10,y0+i*c,1610,y0+i*c);
+  const q=shuffle(cells),cn=(x,y,k)=>[[x,y,1,1],[x+c,y,-1,1],[x+c,y+c,-1,-1],[x,y+c,1,-1]][k];
+  const quart=(x,y,k,r)=>{const[a,b,u,v]=cn(x,y,k);return[`M${f1(a+u*r)} ${f1(b)}A${f1(r)} ${f1(r)} 0 0 ${u*v>0?1:0} ${f1(a)} ${f1(b+v*r)}`,`L${a} ${b}Z`]};
+  q.forEach(([i,j],z)=>{const x=x0+i*c,y=y0+j*c,k=RI(0,3);
+    if(z<3){const[d1,d2]=quart(x,y,k,c);shape(d1+d2)}
+    else if(z===3){const[d1,d2]=quart(x,y,k,c);shape(d1+d2,LC.p)}
+    else if(z<9)for(let s=1;s<=5;s++)stroke(quart(x,y,k,c*s/5)[0]);
+    else if(z<11)for(let s=1;s<5;s++)k%2?seg(x+c*s/5,y,x+c*s/5,y+c):seg(x,y+c*s/5,x+c,y+c*s/5);
+    else if(z===11)disc(x+c/2,y+c/2,c*.5);
+    else if(z===12)for(let s=1;s<=3;s++)ring(x+c/2,y+c/2,c*.5*s/3)})},
+Orbit(){                                             // ideas circling a centre
+  const cx=pick([760,800,840]),cy=450,n=RI(5,6),rot=pick([-1,1])*R(12,26),fl=R(.32,.42),r0=R(155,180),st=R(84,94),hit=RI(2,n-2),a=rot*Math.PI/180;look(cx,cy,900);
+  const half=(r,s)=>`M${f1(cx-r*Math.cos(a))} ${f1(cy-r*Math.sin(a))}A${f1(r)} ${f1(r*fl)} ${f1(rot)} 0 ${s} ${f1(cx+r*Math.cos(a))} ${f1(cy+r*Math.sin(a))}`;
+  const each=s=>{for(let i=0;i<n;i++){const r=r0+st*(i+.75);i===hit?marked(half(r,s)):stroke(half(r,s))}};
+  each(1);disc(cx,cy,r0);each(0);
+  const at=(i,t)=>{const r=r0+st*(i+.75),u=Math.cos(t)*r,v=Math.sin(t)*r*fl;return[cx+u*Math.cos(a)-v*Math.sin(a),cy+u*Math.sin(a)+v*Math.cos(a)]};
+  dot(...at(hit,R(.3,1.1)+pick([0,Math.PI/2])),26);disc(...at(hit-1,R(3.5,4.2)),15);disc(...at(n-1,R(5.2,6)),15)},
+Overlap(){                                           // two readings, and what they share
+  const r=R(300,330),d1=r*R(.5,.64),cx=800,cy=450,g=pick([40,44,48]),A=cx-d1,B=cx+d1,v=chance(.5);look(cx,cy,820);
+  const n=Math.floor(r/g);
+  for(let i=-n;i<=n;i++){const o=i*g,h=Math.sqrt(r*r-o*o);if(h<30)continue;seg(A-h,cy+o,A+h,cy+o);v?seg(B+o,cy-h,B+o,cy+h):seg(B-h*.0+o,cy-h,B+o,cy+h)}
+  const h=Math.sqrt(r*r-d1*d1);shape(`M${cx} ${f1(cy-h)}A${f1(r)} ${f1(r)} 0 0 1 ${cx} ${f1(cy+h)}A${f1(r)} ${f1(r)} 0 0 1 ${cx} ${f1(cy-h)}Z`);
+  ring(A,cy,r);ring(B,cy,r);seg(-10,cy,cx-(r-d1),cy,{c:LC.p,w:MW});seg(cx+r-d1,cy,1610,cy,{c:LC.p,w:MW});pin(cx,cy,28)},
+Echo(){                                              // one thought, spreading
+  const a=R(0,TAU),dx=Math.cos(a),dy=Math.sin(a)*.6,cx=800+dx*R(160,300),cy=450+dy*140,r0=R(96,120),st=R(58,68),sh=R(20,34),n=20,hit=RI(3,5);look(cx,cy,950);
+  for(let i=n;i>0;i--){const x=cx-dx*sh*i,y=cy-dy*sh*i,r=r0+st*i;ring(x,y,r,i===hit?{c:LC.p,w:MW}:{});if(i===hit){const b=a+R(.8,1.6)*pick([-1,1]);dot(x+Math.cos(b)*r,y+Math.sin(b)*r)}}
+  disc(cx,cy,r0)},
+Relief(){                                            // line weight alone reveals the form
+  const cx=third(),cy=450,r=R(315,350),g=pick([40,44]),n=Math.ceil(450/g),la=R(-2.6,-.6),lx=Math.cos(la)*.62,ly=Math.sin(la)*.62,lz=.6,hit=RI(-4,1);look(cx,cy);
+  for(let i=-n;i<=n;i++){const y=cy+i*g,dy=(y-cy)/r;
+    if(Math.abs(dy)>=.985){seg(-10,y,1610,y);continue}
+    const a=Math.sqrt(1-dy*dy)*r,W2=x=>{const u=(x-cx)/r,z=Math.sqrt(Math.max(0,1-u*u-dy*dy));return HW/2+Math.max(.13,u*lx+dy*ly+z*lz)*g*.44*Math.min(1,z*3.2)},p=sample(26,t=>{const x=cx-a*Math.cos(t*Math.PI);return[x,W2(x)]});
+    seg(-10,y,cx-a,y);seg(cx+a,y,1610,y);
+    shape(curve(p.map(q=>[q[0],y-q[1]]))+curve(p.slice().reverse().map(q=>[q[0],y+q[1]])).replace('M','L')+'Z',i===hit?LC.p:LC.f)}},
+Sources(){                                           // many books in, one idea out
+  const fl=chance(.5),X=x=>fl?1600-x:x,cx=R(930,1060),cy=R(400,500),gr=RI(3,4),per=gr===3?5:4,g=33,tot=gr*per*g+(gr-1)*56,hg=RI(0,gr-1),r=R(84,104);look(X(cx),cy,1000);let y=450-tot/2+g/2,mk;
+  for(let i=0;i<gr;i++){const y0=y;for(let j=0;j<per;j++,y+=g){const end=cy+((i*per+j)/(gr*per-1)-.5)*r*1.15,e=cx-Math.sqrt(r*r-(end-cy)**2),dd=`M${f1(X(-10))} ${f1(y)}H${f1(X(230))}C${f1(X(600))} ${f1(y)} ${f1(X(560))} ${f1(end)} ${f1(X(e))} ${f1(end)}`;if(i===hg&&j===(per>>1))mk=[dd,y];else stroke(dd)}y+=56}
+  marked(mk[0]);dot(X(230),mk[1]);seg(X(cx),cy,X(1610),cy,{c:LC.p,w:MW});disc(X(cx),cy,r);for(let k=1;k<4;k++)ring(X(cx),cy,r+k*34,{});},
+Stack(){                                             // pages layered into a project
+  const n=RI(6,7),cx=800,w=R(430,480),h=w*.46,g=R(56,64),cy=450+(n-1)*g/2,hit=RI(2,n-3),sl=pick([-1,1])*R(90,130),rr=.1;look(cx,400,900);
+  const rh=(x,y)=>{const P=[[0,-h],[w,0],[0,h],[-w,0]].map(p=>[x+p[0],y+p[1]]);let o='';P.forEach((p,i)=>{const a=P[(i+3)%4],b=P[(i+1)%4],s=[mix(p[0],a[0],rr),mix(p[1],a[1],rr)],e=[mix(p[0],b[0],rr),mix(p[1],b[1],rr)];o+=`${i?'L':'M'}${f1(s[0])} ${f1(s[1])}Q${f1(p[0])} ${f1(p[1])} ${f1(e[0])} ${f1(e[1])}`});return o+'Z'};
+  for(let i=0;i<n;i++){const y=cy-i*g,me=i===hit,x=cx+(me?sl:0),yy=y+(me?Math.abs(sl)*.46:0);
+    if(i===n-1){shape(rh(x,y));for(let k=0;k<5;k++){const t=-.5+k*.25,e=k===4?.1:.62;seg(x+w*(t-.62)/1.25,y+h*(t+.62)/1.25,x+w*(t+e)/1.25,y+h*(t-e)/1.25,k===1?{c:LC.p,w:MW}:{c:LC.m})}}
+    else if(me)shape(rh(x,yy),LC.p);else stroke(rh(x,y),{fill:LC.m})}},
+Bloom(){                                             // one shape, turned until it flowers
+  const n=pick([9,10,12]),cx=third(),cy=450,rx=R(370,400),ry=rx*R(.3,.42),o=R(0,180),hit=RI(0,n-1);look(cx,cy,620);
+  const el=(i,c,w)=>put(`<ellipse cx="${cx}" cy="${cy}" rx="${f1(rx)}" ry="${f1(ry)}" transform="rotate(${f1(o+i*180/n)} ${cx} ${cy})" fill="none" stroke="${c}" stroke-width="${w}"/>`);
+  for(let i=0;i<n;i++)if(i!==hit)el(i,quiet(),HW);disc(cx,cy,ry*.62);el(hit,LC.p,MW);const a=(o+hit*180/n)*Math.PI/180;dot(cx+Math.cos(a)*rx,cy+Math.sin(a)*rx)},
+Fold(){                                              // a page creased into panels
+  const n=pick([4,5]),cw=1600/n,s=pick([-1,1]),A=R(70,115),g=pick([66,74,82]),hit=RI(4,7),pan=RI(1,n-2);look(800,450,1000);
+  const Y=i=>(i%2?1:-1)*s*A/2,line=y=>Array.from({length:n+1},(_,i)=>`${i?'L':'M'}${f1(i*cw)} ${f1(y+Y(i))}`).join('');
+  shape(`M${f1(pan*cw)} 0H${f1((pan+1)*cw)}V900H${f1(pan*cw)}Z`);
+  for(let i=-2,y=-2*g;y<900+A;i++,y+=g){if(i===hit)continue;stroke(line(y));stroke(`M${f1(pan*cw)} ${f1(y+Y(pan))}L${f1((pan+1)*cw)} ${f1(y+Y(pan+1))}`,{c:LC.m,w:HW+.8})}
+  for(let i=1;i<n;i++)seg(i*cw,0,i*cw,900);marked(line(hit*g));dot(pan*cw,hit*g+Y(pan));dot((pan+1)*cw,hit*g+Y(pan+1))},
+Pulse(){                                             // a voice at rest, then speaking
+  const n=pick([11,13,15]),cx=third(),A=R(300,350),f=R(2.1,3),ph=R(-.6,.6),sg=R(270,340),hit=pick([1,2,n-3,n-2]);look(cx,450,900);let mk;
+  for(let i=0;i<n;i++){const k=i/(n-1)*2-1,F=x=>450+A*k*Math.exp(-(((x-cx)/sg)**2)/1.6)*Math.cos((x-cx)/1600*TAU*f+ph+k*.5),dd=curve(sample(48,t=>[-20+t*1640,F(-20+t*1640)]));if(i===hit)mk=[dd,F];else stroke(dd)}
+  marked(mk[0]);let bx=cx,bd=0;for(let x=200;x<1400;x+=4){const d1=Math.abs(mk[1](x)-450);if(d1>bd){bd=d1;bx=x}}dot(bx,mk[1](bx))}
+};
+function lineSVG(s,w=1600,h=900){
+  const t=LT[s.color],c=t[(s.seed>>>3)%t.length].split(' ').map(n=>K[n]);LC={m:K[s.color],l:c[0],f:c[1],p:c[2],d:c[3]};
+  rnd=mulberry(s.seed);art=[];LINE[s.mode]();
+  return`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 900" width="${w}" height="${h}" fill="none"><path fill="${LC.m}" d="M0 0h1600v900H0z"/>${art.join('')}</svg>`}
+// CARD format, 960 × 1114: the title sits above, the pills below, one form between 280 and 840 on quiet lines
+const CX=480,CY=560,CW=4,CM=9;
+const cq=(t=.3)=>({c:hexmix(LC.l,LC.m,t),w:CW}),bg=(t=.62)=>({c:hexmix(LC.l,LC.m,t),w:CW}),hr=(y,o=cq())=>seg(-10,y,970,y,o),acc=(w=CM)=>({c:LC.p,w});
+const pill=(a,b,y,c=LC.f,w=12)=>{if(b-a>w*1.6)put(`<path d="M${f1(a)} ${f1(y)}H${f1(b)}" stroke="${c}" stroke-width="${w}"/>`)};
+const post=(x,a,b,c=LC.f,w=13)=>put(`<path d="M${f1(x)} ${f1(a)}V${f1(b)}" stroke="${c}" stroke-width="${w}"/>`);
+const halfUp=(x,y,r)=>`M${f1(x-r)} ${f1(y)}A${f1(r)} ${f1(r)} 0 0 1 ${f1(x+r)} ${f1(y)}`,vault=(x,r,y,b)=>`M${f1(x-r)} ${b}V${f1(y)}A${r} ${r} 0 0 1 ${f1(x+r)} ${f1(y)}V${b}`;
+const chd=(r,d)=>Math.abs(d)<r?Math.sqrt(r*r-d*d):0,ruled=(g=48,a=296,b=824)=>{for(let y=CY-Math.floor((CY-a)/g)*g;y<=b;y+=g)hr(y,bg())};
+const cRows=(cx,cy,r,c,cut,g=24,w=12)=>{for(let y=-Math.floor((r-4)/g)*g;y<r-3;y+=g){const h=chd(r,y);let S=[[-h,h]];if(cut){const[dx,q]=cut,b=chd(q,y);if(b)S=[[-h,Math.min(h,dx-b)],[Math.max(-h,dx+b),h]]}for(const[a,b]of S)pill(cx+a,cx+b,cy+y,c,w)}};
+const full=f=>curve(sample(32,t=>[-20+t*1000,f(-20+t*1000)]));
+let clipN=0;const inPath=(d,fn)=>{const id='cc'+(++clipN);put(`<clipPath id="${id}"><path d="${d}"/></clipPath><g clip-path="url(#${id})">`);fn();put('</g>')};
+const round=(x,y,r)=>`M${f1(x-r)} ${f1(y)}a${r} ${r} 0 1 1 ${2*r} 0a${r} ${r} 0 1 1 ${-2*r} 0Z`;
+const CARD={
+Dusk(){const g=32,cx=CX+pick([-2,0,2])*g,hy=592,r=pick([250,274]);for(let i=-8;i<=8;i++){const h=chd(r,i*g);if(h>64)post(cx+i*g,hy-h,hy-30)}
+  for(let i=1;i<8;i++){hr(hy+i*g,bg(.55));const h=chd(r,i*g);pill(cx-h,cx+h,hy+i*g,LC.f,11)}hr(hy,acc(11))},
+Moon(){const r=pick([250,264]),cx=pick([440,480]);ruled();cRows(cx,CY,r,LC.f,[r*pick([.5,.6]),r]);disc(cx+r*.66,CY-48*pick([1,2]),28,LC.p)},
+Phases(){const r=80,n=5,s=sgn2(),hit=RI(1,3);ruled(32,432,688);for(let i=0;i<n;i++){const x=CX+s*(i-2)*180;cRows(x,CY,r,i===hit?LC.p:LC.f,i===n-1?null:[s*(28+i*36),r*1.02],16,9)}},
+Eclipse(){const r=pick([244,260]),q=r*.64,dx=r*.66,cx=CX-64;ruled();cRows(cx,CY,r,LC.f,[dx,q+20]);cRows(cx+dx,CY,q,LC.p)},
+Spiral(){const PH=(1+Math.sqrt(5))/2,w=820,h=w/PH,x0=70,y0=CY-h/2;let x=x0,y=y0,a=w,b=h,d='',e;hr(y0,bg());hr(y0+h,bg());seg(x0,y0-36,x0,y0+h+36,bg());seg(x0+w,y0-36,x0+w,y0+h+36,bg());stroke(`M${x0} ${f1(y0)}h${w}v${f1(h)}h${-w}Z`,cq(.2));
+  for(let i=0;i<8;i++){const k=i%4,s=Math.min(a,b),sx=k===2?x+a-s:x,sy=k===3?y+b-s:y,c=[[sx+s,sy+s],[sx,sy+s],[sx,sy],[sx+s,sy]][k],v=[[0,-1],[1,0],[0,1],[-1,0]][k];if(!i)d=`M${f1(c[0]-s)} ${f1(c[1])}`;e=[c[0]+v[0]*s,c[1]+v[1]*s];d+=`A${f1(s)} ${f1(s)} 0 0 1 ${f1(e[0])} ${f1(e[1])}`;
+    if(i<5){if(k===0)seg(sx+s,y,sx+s,y+b,cq(.2));if(k===1)seg(x,sy+s,x+a,sy+s,cq(.2));if(k===2)seg(sx,y,sx,y+b,cq(.2));if(k===3)seg(x,sy,x+a,sy,cq(.2))}if(k===0){x+=s;a-=s}if(k===1){y+=s;b-=s}if(k===2)a-=s;if(k===3)b-=s}stroke(d,acc(12));disc(e[0],e[1],22)},
+Sine(){const A=pick([150,170]),k=pick([1,1.5]),x=960/k/4,Y=q=>v=>CY-Math.sin(v/960*TAU*k)*A*q;for(const q of[-1,0,1])hr(CY+q*A,bg());for(let i=1;i<k*4;i++)seg(i*x,CY-A-50,i*x,CY+A+50,bg());for(const q of[.25,.5,.75])stroke(full(Y(q)),cq(.25));stroke(full(Y(1)),acc(12));disc(x,CY-A,44)},
+Span(){const r=400,b=760,k=pick([.382,.618]),a=CX-r,c=a+2*r*k,r1=r*k,r2=r-r1;for(const v of[a,c,a+2*r])seg(v,b-r-30,v,b+40,bg());hr(b-r,bg());stroke(halfUp(CX,b,r),cq(.05));shape(halfUp(a+r1,b,r1)+'Z');for(let i=1;i<6;i++)stroke(halfUp(c+r2,b,r2*i/5),i===5?acc():cq(.2));const h=2*Math.sqrt(r1*r2);seg(a,b,c,b-h,cq(.35));seg(c,b-h,a+2*r,b,cq(.35));disc(c,b-h,22,LC.p);hr(b,cq(.1));hr(b+40,bg())},
+Horizon(){const r=pick([230,250]),g=48,hit=pick([-2,-1,1,2]);for(let i=-5;i<=5;i++)hr(CY+i*g,i===hit?acc():bg(.5));disc(CX,CY,r);inPath(round(CX,CY,r),()=>{for(let i=-5;i<=5;i++)seg(0,CY+i*g,960,CY+i*g,{c:i===hit?LC.p:hexmix(LC.f,LC.m,.55),w:i===hit?CM:CW})});disc(CX+sgn2()*370,CY+hit*g,20,LC.p)},
+Terrain(){const s=sgn2(),c=CX+s*90,c2=c-s*300,n=10,hit=RI(2,5);for(let i=0;i<n;i++){const e=1-i/(n-1),d=full(x=>500+i*36-e*(215*Math.exp(-(((x-c)/120)**2))+90*Math.exp(-(((x-c2)/110)**2))));stroke(d,i===hit?acc():cq(.28))}disc(CX+s*370,350,34,LC.p)},
+Arch(){const b=824,r=88,g=38,hit=RI(2,4);for(let i=6;i>0;i--)stroke(vault(CX,r+i*g,610,b),i===hit?acc(11):cq(.2));const d=vault(CX,r,610,b)+'Z';shape(d);inPath(d,()=>{for(let y=672;y<b;y+=38)seg(CX-r,y,CX+r,y,{c:hexmix(LC.f,LC.m,.5),w:CW})});disc(CX,606,22,LC.p);hr(b,cq(.1));},
+Slice(){const r=260,n=9,g=2*r/n,hit=RI(2,6),s=sgn2(),sh=pick([[0,1,2,1,0,-1,-2,-1,0],[-1,-1,0,1,1,0,-1,-1,0]]);for(let i=0;i<=n;i++)hr(CY-r+i*g,bg());for(let i=0;i<n;i++){const u=-r+i*g+6,v=u+g-12,a=chd(r,u),b=chd(r,v),x=CX+s*sh[i]*24;shape(`M${f1(x-a)} ${f1(CY+u)}H${f1(x+a)}A${r} ${r} 0 0 1 ${f1(x+b)} ${f1(CY+v)}H${f1(x-b)}A${r} ${r} 0 0 1 ${f1(x-a)} ${f1(CY+u)}Z`,i===hit?LC.p:LC.f)}},
+Book(){const w=370,y=375,h=372,s=sgn2(),hk=RI(0,3),e=(q,v,k=w)=>`M480 ${v}C${480+q*100} ${v-40} ${480+q*240} ${v-34} ${480+q*k} ${v-8}`;for(let k=3;k>0;k--)for(const q of[-1,1])stroke(e(q,y+h+k*14,w+k*5),cq(.2+k*.12));for(const q of[-1,1]){const me=q===s,d=e(q,y)+`V${y+h-8}C${480+q*240} ${y+h-34} ${480+q*100} ${y+h-40} 480 ${y+h}Z`;stroke(d,{c:LC.f,w:CW+1,fill:me?LC.f:LC.m});
+  for(let k=0;k<6;k++){const v=y+78+k*50,l=`M${480+q*56} ${v-14}C${480+q*120} ${v-28} ${480+q*(k===5?160:230)} ${v-26} ${480+q*(k===5?210:316)} ${v-15}`;me&&k===hk?stroke(l,acc(14)):stroke(l,{c:me?hexmix(LC.f,LC.m,.5):hexmix(LC.l,LC.m,.3),w:5})}}shape(`M467 ${y-24}h26v${h+110}l-13 -15l-13 15Z`,LC.p)},
+Current(){const g=pick([30,34]),r=100,stone=chance(.6),A=26,hit=pick([-1,0]);for(let i=-8;i<8;i++){const y0=(i+.5)*g,Y=x=>{let y=CY+y0;if(stone){const v=(x-CX)/r;y=CY+Math.sign(y0)*Math.sqrt(y0*y0+r*r*1.5*Math.exp(-v*v/2.4)*Math.exp(-Math.abs(y0)/420))}else y+=A*Math.sin(x/960*TAU);return y};const y=Y(CX);if(y<286||y>834)continue;stroke(full(Y),i===hit?acc():cq(.28))}if(stone)disc(CX,CY,r)},
+Rays(){const y=720,n=20,hit=RI(5,15);for(let i=1;i<n;i++){const a=i/n*Math.PI,u=Math.cos(a),v=Math.sin(a),k=i%2?360:410;stroke(`M${f1(CX+u*216)} ${f1(y-v*216)}L${f1(CX+u*k)} ${f1(y-v*k)}`,i===hit?acc(11):{c:LC.f,w:7})}for(const r of[168,190])stroke(halfUp(CX,y,r),cq(.2));shape(halfUp(CX,y,142)+'Z');hr(y,acc(8));for(let i=1;i<4;i++)hr(y+i*32,bg(.5));for(let i=1;i<4;i++){const h=chd(142,i*32);pill(CX-h,CX+h,y+i*32,LC.f,10)}},
+Modules(){const s=240,x=120,y=CY-s,c=k=>k?LC.p:LC.f;const D=[(a,b)=>shape(`M${a} ${b+s}V${b}A${s} ${s} 0 0 1 ${a+s} ${b+s}Z`),(a,b)=>disc(a+s/2,b+s/2,s/2-20,LC.p),(a,b)=>shape(`M${a} ${b+s}V${b+s/2}A${s/2} ${s/2} 0 0 1 ${a+s} ${b+s/2}V${b+s}Z`),(a,b)=>{for(let i=1;i<=8;i++)stroke(`M${a+s-i*30} ${b}A${i*30} ${i*30} 0 0 0 ${a+s} ${b+i*30}`,cq(.1))},(a,b)=>{for(let i=1;i<8;i++)seg(a,b+i*30,a+s,b+i*30,cq(.1))},(a,b)=>{for(let i=1;i<=4;i++)ring(a+s/2,b+s/2,i*30,cq(.1))}];
+  shuffle([0,1,2,3,4,5]).forEach((q,i)=>D[q](x+(i%3)*s,y+(i>2?s:0)));for(const v of[0,1,2,3])seg(x+v*s,y-30,x+v*s,y+2*s+30,cq(.2));for(const v of[0,1,2])hr(y+v*s,cq(.2))},
+Overlap(){const r=224,d=pick([112,128]),h=chd(r,d),A=CX-d,B=CX+d;for(let i=-6;i<=6;i++){const o=i*32,c=chd(r,o);seg(A-c,CY+o,A+c,CY+o,cq(.35));seg(B+o,CY-c,B+o,CY+c,cq(.35))}shape(`M${CX} ${f1(CY-h)}A${r} ${r} 0 0 1 ${CX} ${f1(CY+h)}A${r} ${r} 0 0 1 ${CX} ${f1(CY-h)}Z`);ring(A,CY,r,{c:LC.f,w:6});ring(B,CY,r,{c:LC.f,w:6});seg(-10,CY,A-r,CY,acc());seg(B+r,CY,970,CY,acc());disc(CX,CY,24,LC.p)},
+Echo(){const up=chance(.5),hit=RI(3,5),y=r=>up?290+r:830-r;for(let i=0;i<7;i++){const r=270-i*30;ring(CX,y(r),r,i===hit?acc(11):cq(.2))}disc(CX,y(68),68);hr(up?290:830,cq(.2))},
+Relief(){const r=260,n=12,g=2*r/n,hit=RI(4,8);ruled(48,440,824);disc(CX,CY,r+12,LC.m);inPath(round(CX,CY,r),()=>{for(let i=0;i<n;i++)put(`<path fill="${i===hit?LC.p:LC.f}" d="M${CX-r} ${f1(CY-r+i*g)}H${CX+r}v${f1(g*mix(.92,.24,i/(n-1)))}H${CX-r}Z"/>`)})},
+Stack(){const n=6,w=330,h=165,g=46,hit=pick([2,3,4]),e=hexmix(LC.l,LC.m,.1);for(let i=0;i<n;i++){const y=680-i*g,top=i===n-1,c=top?LC.f:i===hit?LC.p:LC.m;put(`<path d="M${CX} ${y-h}L${CX+w} ${y}L${CX} ${y+h}L${CX-w} ${y}Z" fill="${c}" stroke="${c===LC.m?e:c}" stroke-width="6"/>`);if(top)for(let k=0;k<5;k++){const t=-.56+k*.28,a=k===4?.05:.6,P=q=>[CX+w*(t+q)/2*1.1,y+h*(t-q)/2*1.1],p=P(-.62),z=P(a);seg(p[0],p[1],z[0],z[1],k===1?acc(11):{c:hexmix(LC.f,LC.m,.5),w:6})}}},
+Bloom(){const y=776,len=480,w=74,q=((len/2)**2+w*w)/(2*w),e=hexmix(LC.l,LC.m,.1),lv=(a,k,f)=>{const L=len*k,W=w*k,Q=q*k,x=CX+Math.sin(a)*L,v=y-Math.cos(a)*L,d=`M${CX} ${y}A${f1(Q)} ${f1(Q)} 0 0 1 ${f1(x)} ${f1(v)}A${f1(Q)} ${f1(Q)} 0 0 1 ${CX} ${y}Z`;put(`<path d="${d}" fill="${f}" stroke="${f===LC.m?e:f}" stroke-width="5"/>`);inPath(d,()=>{if(f===LC.m)for(let r=60;r<len;r+=30)ring(CX,y,r,bg(.5));else seg(CX,y,x,v+90,{c:hexmix(LC.f,LC.m,.45),w:CW})})};for(const[a,k]of[[1.2,.86],[.8,.92],[.4,.97]])for(const s of[-1,1])lv(a*s,k,LC.m);lv(0,1,LC.f);disc(CX,y,34,LC.p);hr(y+34,cq(.2));hr(y+60,bg())},
+Fold(){const s=sgn2(),w=192,a=s*50,h=pick([340,370]),t=i=>CY-h/2+(i%2?a:-a),n=9,hit=RI(2,6);for(let i=0;i<5;i++)shape(`M${i*w} ${t(i)}L${(i+1)*w} ${t(i+1)}V${t(i+1)+h}L${i*w} ${t(i)+h}Z`,i%2?hexmix(LC.f,LC.m,.26):LC.f);const z=k=>[0,1,2,3,4,5].map(i=>`${i?'L':'M'}${i*w} ${f1(t(i)+k)}`).join('');for(let k=1;k<n;k++)stroke(z(h*k/n),k===hit?acc(12):{c:hexmix(LC.f,LC.m,.55),w:CW});for(const k of[-24,h+24])stroke(z(k),cq(.35))}
+};
+function cardSVG(s,w=960,h=1114){
+  const t=LT[s.color],c=t[(s.seed>>>3)%t.length].split(' ').map(n=>K[n]);LC={m:K[s.color],l:c[0],f:c[1],p:c[2],d:c[3]};
+  rnd=mulberry(s.seed);art=[];const flip=rnd()<.5&&s.mode!=='Book';CARD[s.mode]();
+  return`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 1114" width="${w}" height="${h}" fill="none"><path fill="${LC.m}" d="M0 0h960v1114H0z"/><g${flip?' transform="matrix(-1 0 0 1 960 0)"':''}>${art.join('')}</g></svg>`}
+// SQUARE format, 1000 × 1000: the top half stays empty for icon and title, the visual fills 550 to 940
+const SY=745,ST0=555,SB=935;
+const sh=(y,o=bg())=>seg(-10,y,1010,y,o),sv=(x,a=ST0,b=SB,o=bg())=>seg(x,a,x,b,o),wideS=f=>curve(sample(32,t=>[-20+t*1040,f(-20+t*1040)]));
+const rule2=(g=38)=>{for(let y=SY-5*g;y<=SY+5*g;y+=g)sh(y,bg(.5))},off=()=>pick([500,660,700]);
+const SQUARE={
+Dusk(){const g=26,cx=pick([500,656]),hy=764,r=pick([182,200]);for(let i=-7;i<=7;i++){const h=chd(r,i*g);if(h>52)post(cx+i*g,hy-h,hy-24,LC.f,10)}for(let i=1;i<7;i++){const d=i*28,h=chd(r,d);sh(hy+d,bg(.5));pill(cx-h,cx+h,hy+d,LC.f,9)}sh(hy,acc());if(cx>500)disc(230,620,20,LC.p)},
+Moon(){const r=186,cx=pick([500,640]);rule2();cRows(cx,SY,r,LC.f,[r*pick([.5,.6]),r],19,10);disc(cx>500?250:690,SY-38*pick([2,3]),20,LC.p)},
+Phases(){const s=sgn2(),hit=RI(1,3);for(let i=-5;i<=5;i++)sh(SY+i*32,bg(.5));for(let i=0;i<5;i++)cRows(500+s*(i-2)*184,SY,80,i===hit?LC.p:LC.f,i===4?null:[s*(28+i*36),82],16,9)},
+Eclipse(){const r=186,cx=pick([450,590]);rule2();cRows(cx,SY,r,LC.f,[122,138],19,10);cRows(cx+122,SY,118,LC.p,null,19,10)},
+Spiral(){const PH=(1+Math.sqrt(5))/2,h=360,w=h*PH,x0=pick([209,360]),y0=565;let x=x0,y=y0,a=w,b=h,d='',e;sh(y0);sh(y0+h);sv(x0,y0-35,y0+h+35);sv(x0+w,y0-35,y0+h+35);stroke(`M${x0} ${y0}h${f1(w)}v${h}h${f1(-w)}Z`,cq(.2));
+  for(let i=0;i<8;i++){const k=i%4,s=Math.min(a,b),sx=k===2?x+a-s:x,sy=k===3?y+b-s:y,c=[[sx+s,sy+s],[sx,sy+s],[sx,sy],[sx+s,sy]][k],v=[[0,-1],[1,0],[0,1],[-1,0]][k];if(!i)d=`M${f1(c[0]-s)} ${f1(c[1])}`;e=[c[0]+v[0]*s,c[1]+v[1]*s];d+=`A${f1(s)} ${f1(s)} 0 0 1 ${f1(e[0])} ${f1(e[1])}`;
+    if(i<5){if(k===0)sv(sx+s,y,y+b,cq(.2));if(k===1)seg(x,sy+s,x+a,sy+s,cq(.2));if(k===2)sv(sx,y,y+b,cq(.2));if(k===3)seg(x,sy,x+a,sy,cq(.2))}if(k===0){x+=s;a-=s}if(k===1){y+=s;b-=s}if(k===2)a-=s;if(k===3)b-=s}stroke(d,acc(10));disc(e[0],e[1],17)},
+Sine(){const A=150,k=pick([1,1.5]),x=1000/k/4,Y=q=>v=>SY-Math.sin(v/1000*TAU*k)*A*q;for(const q of[-1,0,1])sh(SY+q*A);for(let i=1;i<k*4;i++)sv(i*x);for(const q of[.33,.66])stroke(wideS(Y(q)),cq(.25));stroke(wideS(Y(1)),acc(11));disc(x,SY-A,36)},
+Span(){const r=360,b=925,k=pick([.382,.618]),a=500-r,c=a+2*r*k,r1=r*k,r2=r-r1,h=2*Math.sqrt(r1*r2);for(const v of[a,c,a+2*r])sv(v,555,955);sh(b-r);stroke(halfUp(500,b,r),cq(.05));shape(halfUp(a+r1,b,r1)+'Z');for(let i=1;i<6;i++)stroke(halfUp(c+r2,b,r2*i/5),i===5?acc():cq(.2));disc(c,b-h,20,LC.p);sh(b,cq(.1))},
+Horizon(){const r=pick([152,171]),x=690,g=38,hit=RI(-3,3);for(let i=-5;i<=5;i++)sh(SY+i*g,bg(.35));disc(x,SY,r);inPath(round(x,SY,r),()=>{for(let i=-5;i<=5;i++)sh(SY+i*g,{c:LC.m,w:6})});sv(280,ST0,SB,cq(.2));disc(280,SY+hit*g,24,LC.p)},
+Terrain(){const c=pick([560,640]),n=8,hit=RI(2,4);for(let i=0;i<n;i++){const e=1-i/(n-1),d=wideS(x=>694+i*34-e*(134*Math.exp(-(((x-c)/115)**2))+54*Math.exp(-(((x-c+290)/105)**2))));stroke(d,i===hit?acc():cq(.25))}disc(880,600,24,LC.p)},
+Arch(){if(chance(.5)){const x=500,r=122,b=925,sp=700,d=vault(x,r,sp,b)+'Z';for(let i=-4;i<=4;i++)sv(x+i*122,565,b,bg(.4));sh(565,cq());sh(b,cq());shape(d);inPath(d,()=>{const o={c:hexmix(LC.f,LC.m,.5),w:CW};sv(x,565,b,o);for(let y=b-60;y>sp+40;y-=60)sh(y,o)});disc(x,sp,24,LC.p)}
+  else{const x=pick([500,680]),b=930,hit=RI(2,4);for(let i=5;i>0;i--)stroke(vault(x,64+i*28,772,b),i===hit?acc(10):cq(.2));shape(vault(x,64,772,b)+'Z');disc(x,772,16,LC.p);sh(b,cq(.1))}},
+Slice(){const x0=off(),r=189,n=9,g=42,hit=RI(2,6),s=sgn2(),q=pick([[0,1,2,1,0,-1,-2,-1,0],[-1,-1,0,1,1,0,-1,-1,0]]);for(let i=0;i<=n;i++)sh(SY-r+i*g,bg(.5));for(let i=0;i<n;i++){const u=-r+i*g+5,v=u+g-10,a=chd(r,u),b=chd(r,v),x=x0+s*q[i]*18;shape(`M${f1(x-a)} ${f1(SY+u)}H${f1(x+a)}A${r} ${r} 0 0 1 ${f1(x+b)} ${f1(SY+v)}H${f1(x-b)}A${r} ${r} 0 0 1 ${f1(x-a)} ${f1(SY+u)}Z`,i===hit?LC.p:LC.f)}},
+Book(){const w=355,y=596,h=305,s=sgn2(),hk=RI(0,3),solid=chance(.6),e=(q,v,k=w)=>`M500 ${v}C${500+q*100} ${v-30} ${500+q*240} ${v-26} ${500+q*k} ${v-6}`;for(let k=2;k>0;k--)for(const q of[-1,1])stroke(e(q,y+h+k*12,w+k*5),cq(.25+k*.12));for(const q of[-1,1]){const on=q===s,me=on&&solid,d=e(q,y)+`V${y+h-6}C${500+q*240} ${y+h-26} ${500+q*100} ${y+h-30} 500 ${y+h}Z`;stroke(d,{c:LC.f,w:CW+1,fill:me?LC.f:LC.m});
+  for(let k=0;k<5;k++){const v=y+68+k*48,z=k===4,l=`M${500+q*52} ${v-12}C${500+q*120} ${v-22} ${500+q*(z?160:230)} ${v-20} ${500+q*(z?200:306)} ${v-11}`;on&&k===hk?stroke(l,acc(13)):stroke(l,{c:me?hexmix(LC.f,LC.m,.5):hexmix(LC.l,LC.m,.3),w:5})}}shape(`M486 ${y-22}h28v${h+88}l-14 -15l-14 15Z`,LC.p)},
+Current(){const n=22,g=44,hit=pick([7,9,12,14]),A=20;for(let i=0;i<n;i++){const x0=38+i*g,p=sample(16,t=>[x0+A*Math.sin(t*TAU),ST0+t*(SB-ST0)]);stroke(curve(p),i===hit?acc(10):cq(.25))}},
+Thread(){const N=pick([[835,655,745,565,655],[925,655,745,655,565],[655,835,655,835,565],[835,565,745,655,835]]),X=[100,300,500,700,900];for(let x=100;x<=900;x+=100)sv(x,545,945,bg(.5));for(let y=565;y<=925;y+=90)sh(y,bg(.5));let d=`M${X[0]} ${N[0]}`;for(let i=1;i<5;i++)d+=`C${X[i]-100} ${N[i-1]} ${X[i]-100} ${N[i]} ${X[i]} ${N[i]}`;put(`<path d="${d}" stroke="${LC.f}" stroke-width="36"/><path d="${d}" stroke="${LC.m}" stroke-width="5"/>`);disc(X[4],N[4],30,LC.p);disc(X[0],N[0],9,LC.m)},
+Rays(){const o=[100,930],n=16,hit=pick([3,4]),a0=k=>k/n*Math.PI/2,D=pick([600,640]),c=[o[0]+Math.cos(a0(hit))*D,o[1]-Math.sin(a0(hit))*D],r=108,ray=(k,p)=>{const a=a0(k),u=Math.cos(a),v=Math.sin(a),t=Math.min(820/Math.max(u,1e-6),370/Math.max(v,1e-6));seg(o[0],o[1],o[0]+u*t,o[1]-v*t,p)};for(let k=0;k<=n;k++)ray(k,cq(.25));disc(c[0],c[1],r);inPath(round(c[0],c[1],r),()=>{for(let k=0;k<=n;k++)ray(k,{c:hexmix(LC.f,LC.m,.6),w:CW})});seg(o[0],o[1],c[0]-Math.cos(a0(hit))*r,c[1]+Math.sin(a0(hit))*r,acc());disc(o[0],o[1],16,LC.p)},
+Modules(){if(chance(.45)){const x=95,y=565,c=202.5,r=180,b=pick([[1,0,3,1],[2,0,2,2],[0,1,2,1]]),d=`M${x+b[0]*c} ${y+b[1]*r}h${b[2]*c}v${b[3]*r}h${-b[2]*c}Z`,grid=o=>{for(let i=0;i<5;i++)sv(x+i*c,y,y+2*r,o);for(let i=0;i<3;i++)seg(x,y+i*r,x+4*c,y+i*r,o)};grid(cq(.25));shape(d);inPath(d,()=>grid({c:hexmix(LC.f,LC.m,.5),w:CW}));for(const v of[x,x+4*c]){sv(v,y-42,y-16,cq(.1));sv(v,y+2*r+16,y+2*r+42,cq(.1))}for(const v of[y,y+2*r]){seg(x-48,v,x-18,v,cq(.1));seg(x+4*c+18,v,x+4*c+48,v,cq(.1))}
+    const tx=b[0]===0?x+2*c+28:x+28;[150,110,150,80].forEach((w,i)=>seg(tx,y+36+i*28,tx+w,y+36+i*28,{c:LC.l,w:6}));disc(b[0]===0?x+2*c:x+b[0]*c,y+r,78,LC.p)}
+  else{const s=186,x=35,y=SY-s;const D=[(a,b)=>shape(`M${a} ${b+s}V${b}A${s} ${s} 0 0 1 ${a+s} ${b+s}Z`),(a,b)=>disc(a+s/2,b+s/2,s/2-16,LC.p),(a,b)=>shape(`M${a} ${b+s}V${b+s/2}A${s/2} ${s/2} 0 0 1 ${a+s} ${b+s/2}V${b+s}Z`),(a,b)=>{for(let i=1;i<=6;i++)stroke(`M${a+s-i*31} ${b}A${i*31} ${i*31} 0 0 0 ${a+s} ${b+i*31}`,cq(.1))},(a,b)=>{for(let i=1;i<6;i++)seg(a,b+i*31,a+s,b+i*31,cq(.1))},(a,b)=>{for(let i=1;i<=3;i++)ring(a+s/2,b+s/2,i*31,cq(.1))}];
+    shuffle([0,1,2,3,4,5,3,0,4,2]).forEach((q,i)=>D[q](x+(i%5)*s,y+(i>4?s:0)));for(let v=0;v<6;v++)sv(x+v*s,y,y+2*s,cq(.2));for(const v of[0,1,2])sh(y+v*s,cq(.2))}},
+Overlap(){const r=186,d=pick([92,106]),h=chd(r,d),A=500-d,B=500+d;for(let i=-6;i<=6;i++){const o=i*28,c=chd(r,o);seg(A-c,SY+o,A+c,SY+o,cq(.35));seg(B+o,SY-c,B+o,SY+c,cq(.35))}shape(`M500 ${f1(SY-h)}A${r} ${r} 0 0 1 500 ${f1(SY+h)}A${r} ${r} 0 0 1 500 ${f1(SY-h)}Z`);ring(A,SY,r,{c:LC.f,w:6});ring(B,SY,r,{c:LC.f,w:6});seg(-10,SY,A-r,SY,acc());seg(B+r,SY,1010,SY,acc());disc(500,SY,20,LC.p)},
+Echo(){const x=off(),hit=RI(2,4);for(let i=0;i<6;i++){const r=186-i*24;ring(x,931-r,r,i===hit?acc(10):cq(.2))}disc(x,931-46,46);sh(931,cq(.1))},
+Relief(){const x=off(),r=186,n=10,g=2*r/n,hit=RI(3,6);for(let i=0;i<=10;i++)sh(SY-r+i*g,bg(.5));disc(x,SY,r+12,LC.m);inPath(round(x,SY,r),()=>{for(let i=0;i<n;i++)put(`<path fill="${i===hit?LC.p:LC.f}" d="M${x-r} ${f1(SY-r+i*g)}H${x+r}v${f1(g*mix(.9,.24,i/(n-1)))}H${x-r}Z"/>`)})},
+Stack(){const x=pick([500,620]),n=5,w=270,h=135,g=27,hit=pick([1,2,3]),e=hexmix(LC.l,LC.m,.1);for(let i=0;i<n;i++){const y=798-i*g,top=i===n-1,c=top?LC.f:i===hit?LC.p:LC.m;put(`<path d="M${x} ${y-h}L${x+w} ${y}L${x} ${y+h}L${x-w} ${y}Z" fill="${c}" stroke="${c===LC.m?e:c}" stroke-width="5"/>`);if(top)for(let k=0;k<4;k++){const t=-.5+k*.32,a=k===3?.05:.58,P=q=>[x+w*(t+q)*.55,y+h*(t-q)*.55],p=P(-.6),z=P(a);seg(p[0],p[1],z[0],z[1],k===1?acc(9):{c:hexmix(LC.f,LC.m,.5),w:5})}}},
+Bloom(){const x0=pick([500,600]),y=912,len=350,w=56,q=((len/2)**2+w*w)/(2*w),e=hexmix(LC.l,LC.m,.1),lv=(a,k,f)=>{const L=len*k,Q=q*k,x=x0+Math.sin(a)*L,v=y-Math.cos(a)*L,d=`M${x0} ${y}A${f1(Q)} ${f1(Q)} 0 0 1 ${f1(x)} ${f1(v)}A${f1(Q)} ${f1(Q)} 0 0 1 ${x0} ${y}Z`;put(`<path d="${d}" fill="${f}" stroke="${f===LC.m?e:f}" stroke-width="5"/>`);if(f===LC.m)inPath(d,()=>{for(let r=52;r<len;r+=28)ring(x0,y,r,bg(.5))})};for(const[a,k]of[[1.2,.94],[.8,.96],[.4,.98]])for(const s of[-1,1])lv(a*s,k,LC.m);lv(0,1,LC.f);disc(x0,y,26,LC.p);sh(y+26,cq(.2))},
+Fold(){const s=sgn2(),w=200,a=s*38,h=276,t=i=>SY-h/2+(i%2?a:-a),n=8,hit=RI(2,5),z=k=>[0,1,2,3,4,5].map(i=>`${i?'L':'M'}${i*w} ${f1(t(i)+k)}`).join('');for(let i=0;i<5;i++)shape(`M${i*w} ${t(i)}L${(i+1)*w} ${t(i+1)}V${t(i+1)+h}L${i*w} ${t(i)+h}Z`,i%2?hexmix(LC.f,LC.m,.26):LC.f);for(let k=1;k<n;k++)stroke(z(h*k/n),k===hit?acc(11):{c:hexmix(LC.f,LC.m,.55),w:CW})}
+};
+function squareSVG(s,w=1000,h=1000){
+  const t=LT[s.color],c=t[(s.seed>>>3)%t.length].split(' ').map(n=>K[n]);LC={m:K[s.color],l:c[0],f:c[1],p:c[2],d:c[3]};
+  rnd=mulberry(s.seed);art=[];const flip=rnd()<.35&&!['Book','Modules'].includes(s.mode);SQUARE[s.mode]();
+  return`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 1000" width="${w}" height="${h}" fill="none"><path fill="${LC.m}" d="M0 0h1000v1000H0z"/><g${flip?' transform="matrix(-1 0 0 1 1000 0)"':''}>${art.join('')}</g></svg>`}
+// ILLUSTRATIONS drawn once and composed for each frame: W width, y centre, r half height, t/b the band they may use
+const FRAME={wide:{W:1600,xs:[640,800,960],y:450,r:330,t:110,b:800},tall:{W:960,xs:[480],y:560,r:262,t:296,b:826},square:{W:1000,xs:[500,500,620],y:745,r:186,t:557,b:934}};
+const ink2=(t=.25)=>hexmix(LC.l,LC.m,t),cutF=(t=.5)=>hexmix(LC.f,LC.m,t);
+const ln=(d,c=ink2(),w=CW,f='none')=>put(`<path d="${d}" fill="${f}" stroke="${c}" stroke-width="${f1(w)}"/>`),sl=(a,b,c,d,k,w)=>ln(`M${f1(a)} ${f1(b)}L${f1(c)} ${f1(d)}`,k,w);
+const box=(x,y,w,h,c=LC.f)=>shape(`M${f1(x)} ${f1(y)}h${f1(w)}v${f1(h)}h${f1(-w)}Z`,c);
+const across=(F,y,c=ink2(.5),w)=>sl(-10,y,F.W+10,y,c,w);
+const hatch=(d,x0,y0,x1,y1,ang,gap,c,w)=>inPath(d,()=>{gap=Math.max(gap,15);const u=Math.cos(ang),v=Math.sin(ang),cx=(x0+x1)/2,cy=(y0+y1)/2,R0=Math.hypot(x1-x0,y1-y0)/2+gap,n=Math.ceil(R0/gap);let o='';for(let i=-n;i<=n;i++){const a=cx-v*i*gap,b=cy+u*i*gap;o+=`M${f1(a-u*R0)} ${f1(b-v*R0)}L${f1(a+u*R0)} ${f1(b+v*R0)}`}ln(o,c,w)});
+const vesica=(x,y,len,w,a)=>{const q=((len/2)**2+w*w)/(2*w),u=x+Math.cos(a)*len,v=y+Math.sin(a)*len;return{d:`M${f1(x)} ${f1(y)}A${f1(q)} ${f1(q)} 0 0 1 ${f1(u)} ${f1(v)}A${f1(q)} ${f1(q)} 0 0 1 ${f1(x)} ${f1(y)}Z`,up:`M${f1(x)} ${f1(y)}A${f1(q)} ${f1(q)} 0 0 1 ${f1(u)} ${f1(v)}Z`,dn:`M${f1(u)} ${f1(v)}A${f1(q)} ${f1(q)} 0 0 1 ${f1(x)} ${f1(y)}Z`,u,v}};
+const waterF=(F,y,x,hw,c=LC.f)=>{const g=F.r*.1;for(let i=1,k=y+g;k<=F.b+4;i++,k+=g){across(F,k,ink2(.55));const w=hw*(1-(i-1)*.17);if(w>F.r*.08)box(x-w,k-F.r*.018,w*2,F.r*.036,c)}across(F,y,LC.p,CM)};
+const EXTRA={
+Vase(F){const{r,y}=F,x=pick(F.xs),n=22,g=2*r/n,hit=RI(9,14),P=pick([[[0,.25],[.1,.15],[.24,.17],[.52,.56],[.82,.34],[1,.24]],[[0,.34],[.09,.2],[.2,.22],[.44,.6],[.7,.56],[1,.26]],[[0,.17],[.3,.13],[.46,.2],[.72,.58],[.9,.5],[1,.3]]]);
+  const w=t=>{let i=0;while(i<P.length-2&&t>P[i+1][0])i++;const k=clamp((t-P[i][0])/(P[i+1][0]-P[i][0]),0,1);return mix(P[i][1],P[i+1][1],k*k*(3-2*k))*r};
+  for(let i=0;i<n;i+=2)across(F,y-r+(i+.5)*g,ink2(.68));for(let i=0;i<n;i++){const h=w((i+.5)/n);box(x-h,y-r+(i+.5)*g-g*.27,h*2,g*.54,i===hit||i===hit+1?LC.p:LC.f)}across(F,y+r,ink2(.1),CW+1)},
+Leaf(F){const len=Math.min(F.r*2.75,F.W*.86),x=pick(F.xs)>F.W/2?F.W*.56:F.W/2,a=-.42,w=len*.215,x0=x-Math.cos(a)*len/2,y0=F.y-Math.sin(a)*len/2,v=vesica(x0,y0,len,w,a),g=F.r*.085,B=[x-len/2,F.y-len/2,x+len/2,F.y+len/2];
+  shape(v.up);hatch(v.up,...B,a-.8,g*1.6,cutF(.45),CW);hatch(v.dn,...B,a+.8,g,ink2(.1),CW+1);ln(v.d,LC.f,CW+1);sl(x0-Math.cos(a)*F.r*.22,y0-Math.sin(a)*F.r*.22,v.u,v.v,LC.p,CM)},
+Dunes(F){const{W,r,t,b}=F,n=4,q=R(0,TAU),hit=RI(1,2),sx=W*pick([.3,.7]);disc(sx,t+r*.36,r*.34);const A=[Math.PI/2,.62,Math.PI/2+.5,-.5];
+  for(let i=0;i<n;i++){const Y=x=>t+r*(.62+i*.36)+r*.17*Math.sin(x/W*TAU*.85+q+i*1.9),p=sample(28,k=>[-20+k*(W+40),Math.min(b,Y(-20+k*(W+40)))]),d=curve(p),z=d+`V${b}H-20Z`;shape(z,LC.m);hatch(z,0,t,W,b,A[i],r*(i===1?.075:.06),i===hit?ink2(.12):ink2(.42),CW);ln(d,i===hit?LC.p:ink2(.05),i===hit?CM:CW+1)}box(-10,b,W+20,F.W,LC.m);across(F,b,ink2(.1),CW+1)},
+Peak(F){const{r,t,b}=F,x=pick(F.xs),hy=b-r*.42,h=hy-t-r*.06,y0=t+r*.06,s=sgn2(),X=k=>x+s*k*r,m=`M${f1(X(.95))} ${f1(y0+h*.4)}L${f1(X(1.72))} ${f1(hy)}H${f1(X(.2))}Z`;disc(X(-.98),t+r*.42,r*.17,LC.p);
+  hatch(m,F.W*0,t,F.W,hy,Math.PI/2,r*.06,ink2(.35),CW);const rg=[[0,0],[.1,.22],[-.05,.46],[.13,.72],[.02,1]].map(([a,k])=>[X(a),y0+h*k]),z=rg.map(p=>p.map(f1).join(' ')).join('L'),L0=`M${z}L${f1(X(-1.12))} ${f1(hy)}Z`,R0=`M${z}L${f1(X(1.18))} ${f1(hy)}Z`;shape(R0,LC.m);shape(L0);hatch(R0,0,t,F.W,hy,Math.atan2(h,s*1.18*r),r*.07,ink2(.1),CW+1);sl(X(0),y0,X(1.18),hy,LC.f,CW+1);waterF(F,hy,X(-.5),r*.55)},
+Scales(F){const{W,r,t,b}=F,q=r*pick([.5,.58]),n=Math.ceil(W/q/2)+1,rows2=Math.ceil((b-t)/(q*.5)),hs=[RI(2,n-2),RI(1,3)],ha=[(hs[0]+RI(1,2))%n,RI(2,4)];inPath(`M0 ${f1(t-4)}H${W}V${b}H0Z`,()=>{for(let j=0;j<rows2;j++)for(let i=-1;i<=n;i++){const x=W/2+(i-n/2+(j%2?.5:0))*q*2,y=t+q+j*q*.5,c=i===hs[0]&&j===hs[1]?LC.f:i===ha[0]&&j===ha[1]?LC.p:LC.m;disc(x,y,q,c);for(let k=0;k<5;k++)ring(x,y,q*(1-k*.2)-2,{c:c===LC.m?ink2(k?.35:.08):hexmix(c,LC.m,.5),w:CW})}});across(F,b,ink2(.08),CW+1)},
+Grove(F){const{r,t,b}=F,hy=b-r*.4,x=pick(F.xs),D=pick([[[-1.06,1.1,0],[-.5,1.62,1],[.1,1.3,2],[.66,1.5,0],[1.14,.95,1]],[[-1,1.35,1],[-.36,1.05,0],[.28,1.64,2],[.92,1.2,1]]]),o=D.length===5?[0,0,0]:[0];const M0=hy-t-r*.02;
+  D.forEach(([k,h,c])=>{const X=x+k*r*(F.W/r<4?.95:1),H=Math.min(h*r,M0),base=hy-r*.2,len=H-r*.2,v=vesica(X,base,len,r*.22,-Math.PI/2),B=[X-r*.3,hy-H,X+r*.3,base];if(c===0){hatch(v.dn,...B,-.75,r*.06,ink2(.15),CW);hatch(v.up,...B,Math.PI+.75,r*.06,ink2(.15),CW);ln(v.d,ink2(0),CW+1)}else{shape(v.d,c===2?LC.p:LC.f);hatch(v.dn,...B,-.75,r*.06,hexmix(c===2?LC.p:LC.f,LC.m,.45),CW)}sl(X,hy,X,hy-H*.82,c===2?hexmix(LC.p,LC.m,.5):c?cutF(.55):ink2(0),CW+1);sl(X,hy,X,base,c===2?LC.p:LC.f,CW+3)});for(let k=hy+r*.1;k<=b+4;k+=r*.1)across(F,k,ink2(.55));across(F,hy,LC.f,CW+2)},
+Shell(F){const{r,y}=F,x=pick(F.xs)-r*.05,N=3.3,G=2.75,q=R(-.2,.2)+.2,Q=r*1.22,P=a=>{const k=Q*G**(a/TAU-N);return[x+Math.cos(a+q)*k,y-r*.16+Math.sin(a+q)*k]},end=N*TAU,hit=RI(2,7);for(let i=-5;i<=5;i++)across(F,y+i*r*.2,ink2(.68));const out=sample(120,k=>P(k*end));shape(curve(out.slice(-38))+'Z',LC.m);
+  const ch=a=>{const A=P(a),B=P(a-TAU),m=P(a-TAU*.5+TAU*.5),c=[(A[0]+B[0])/2,(A[1]+B[1])/2],dx=A[0]-B[0],dy=A[1]-B[1];return[A,B,[c[0]-dy*.28,c[1]+dx*.28]]};const st=TAU/15;const cell=i=>{const a=end-i*st,u=ch(a),v=ch(a-st),e1=sample(5,k=>P(a-k*st)),e2=sample(5,k=>P(a-TAU-st+k*st));return curve(e1)+`Q${v[2].map(f1).join(' ')} ${v[1].map(f1).join(' ')}`+curve(e2).replace(/^M[^C]*/,'')+`Q${u[2].map(f1).join(' ')} ${u[0].map(f1).join(' ')}Z`};
+  for(let i=0;i<30;i++)shape(cell(i),i===hit?LC.p:i%2?LC.m:LC.f);for(let i=0;i<30;i++)ln(cell(i),LC.f,CW);ln(curve(out),LC.f,CW+2)},
+Feather(F){const{r,y}=F,x=pick(F.xs),s=Math.min(1,F.W/(r*3.3)),A=[x-r*1.35*s,y+r*.86],C=[x-r*.1,y+r*.22],E=[x+r*1.28*s,y-r*.9],p=t=>[(1-t)**2*A[0]+2*t*(1-t)*C[0]+t*t*E[0],(1-t)**2*A[1]+2*t*(1-t)*C[1]+t*t*E[1]],n=F.r<200?34:44,cutA=[RI(9,12),RI(20,24)],hit=RI(14,17);
+  for(const q of[-1,1])for(let i=0;i<n;i++){if(q>0&&cutA.includes(i)||q<0&&i===cutA[0]+16)continue;const t=mix(.2,.985,i/(n-1)),a=p(t),b=p(Math.min(1,t+.01)),g=Math.atan2(b[1]-a[1],b[0]-a[0]),w=r*(q<0?.62:.52)*Math.sin(Math.PI*Math.min(1,(t-.12)/.9)**.8)**.75+r*.015,z=g+q*.62,e=[a[0]+Math.cos(z)*w,a[1]+Math.sin(z)*w],m=[a[0]+Math.cos(g+q*.95)*w*.5,a[1]+Math.sin(g+q*.95)*w*.5],me=q<0&&i>=hit&&i<hit+4;ln(`M${a.map(f1).join(' ')}Q${m.map(f1).join(' ')} ${e.map(f1).join(' ')}`,me?LC.p:q<0?LC.f:ink2(.2),q<0?r*.03:CW)}ln(curve(sample(12,p)),LC.f,CW+3)},
+Columns(F){const{r,t,b}=F,x=pick(F.xs),w=r*.5,sp=r*.86,top=t+r*.16,bot=b-r*.22,solid=RI(0,2),s=sgn2();disc(x+s*sp*.5,t+r*.5,r*.13,LC.p);for(let i=0;i<3;i++){const X=x+(i-1)*sp,me=i===solid,c=me?LC.f:ink2(.05);box(X-w/2,top,w,bot-top,me?LC.f:LC.m);for(let k=-5;k<=5;k++){const v=X+Math.sin(k/5*Math.PI/2)*w/2;sl(v,top,v,bot,me?cutF(.5):ink2(Math.abs(k)===5?.05:.3),CW)}box(X-w*.66,top-r*.07,w*1.32,r*.07);box(X-w*.57,top,w*1.14,r*.04,me?cutF(.35):ink2(.3));box(X-w*.6,bot,w*1.2,r*.05)}for(const[k,e]of[[0,1.36],[1,1.5],[2,1.64]])box(x-r*Math.min(e,F.W/r/2-.1),bot+r*(.05+k*.06),r*2*Math.min(e,F.W/r/2-.1),r*.034,k===1?ink2(.25):LC.f)},
+Bridge(F){const{W,r,t,b}=F,hy=b-r*.4,dk=hy-r*.26,x=F.W/2+pick([-1,0,1])*r*.2,a=r*.98,top=t+r*.1,Y=v=>{const k=(v-x)/a;return Math.abs(k)<=1?mix(dk-r*.1,top+r*.08,k*k):mix(top+r*.08,dk,Math.min(1,(Math.abs(k)-1)/1.05))};disc(x+sgn2()*r*.36,hy-r*.96,r*.21,LC.p);
+  let o='';const g=r*.072;for(let v=x%g;v<W;v+=g)if(Math.abs(Math.abs(v-x)-a)>g*.5&&dk-Y(v)>4)o+=`M${f1(v)} ${f1(Y(v))}V${f1(dk)}`;ln(o,ink2(.3),CW);const pts=[];for(let v=-20;v<=W+20;v+=10)pts.push(`${f1(v)} ${f1(Y(v))}`);ln('M'+pts.join('L'),LC.f,CW+2);for(const q of[-1,1]){const X=x+q*a;for(const z of[-1,1])box(X+z*r*.06-r*.022,top,r*.044,hy-top);for(const k of[0,.3,.6])box(X-r*.08,top+r*.04+k*(dk-top),r*.16,r*.035)}box(-10,dk,W+20,r*.05);
+  for(let i=1,k=hy+r*.1;k<=b+4;k+=r*.1,i++){across(F,k,ink2(.55));for(const q of[-1,1]){const w=r*(.22-i*.035);if(w>.04*r)box(x+q*a-w,k-r*.016,w*2,r*.032)}}across(F,hy,ink2(.05),CW+2)},
+Lantern(F){const{r,t,b,y}=F,x=pick(F.xs)-r*.35,s=sgn2();const one=(X,Y,a,h,c,lines)=>{sl(X,t-(F.t===110?120:0),X,Y-h,ink2(.2),CW);const d=`M${f1(X-a)} ${f1(Y)}A${f1(a)} ${f1(h)} 0 1 1 ${f1(X+a)} ${f1(Y)}A${f1(a)} ${f1(h)} 0 1 1 ${f1(X-a)} ${f1(Y)}Z`;shape(d,c);const k=c===LC.m?ink2(.15):hexmix(c,LC.m,.5);if(lines)for(let i=1;i<7;i++){const w=a*Math.sin(i/7*Math.PI/2);ln(`M${f1(X)} ${f1(Y-h)}A${f1(w)} ${f1(h)} 0 0 1 ${f1(X)} ${f1(Y+h)}A${f1(w)} ${f1(h)} 0 0 1 ${f1(X)} ${f1(Y-h)}`,k,CW)}else inPath(d,()=>{for(let i=-9;i<=9;i++)sl(X-a,Y+h*Math.sin(i/10*Math.PI/2),X+a,Y+h*Math.sin(i/10*Math.PI/2),k,CW)});ln(d,c===LC.m?LC.f:c,CW+1);const cw=a*.42;box(X-cw,Y-h-r*.02,cw*2,r*.075,LC.p);box(X-cw,Y+h-r*.055,cw*2,r*.075,LC.p);for(let i=-3;i<=3;i++)sl(X+i*cw*.22,Y+h+r*.02,X+i*cw*.22,Y+h+r*(h>r*.5?.24:.16),ink2(.1),CW)};
+  one(x,t+r*1.02,r*.74,r*.68,LC.f,1);one(x+r*1.22,t+r*.82,r*.36,r*.4,LC.m,0)},
+Garden(F){const{W,r,y,t,b}=F,g=r*.098,x=pick(F.xs)-r*.3,S=pick([[[0,.12,.3,4],[1.3,-.46,.13,3]],[[.1,-.08,.34,4],[1.4,.52,.11,3]]]).map(([a,c,q,n])=>[x+a*r,y+c*r,q*r,n]);for(let k=y-Math.floor((y-t)/g)*g;k<=b;k+=g)across(F,k,ink2(.4));const el=(X,Y,q,c,o)=>put(`<ellipse cx="${f1(X)}" cy="${f1(Y)}" rx="${f1(q*1.22)}" ry="${f1(q*.82)}" fill="${c}"${o?` stroke="${o}" stroke-width="${CW}"`:''}/>`);for(const[X,Y,q,n]of S){el(X,Y,q+g*(n+.5),LC.m);for(let i=1;i<=n;i++)el(X,Y,q+g*i,'none',ink2(.25))}S.forEach(([X,Y,q],i)=>el(X,Y,q,i?LC.p:LC.f))},
+Shelf(F){const{r,t,b}=F,hy=b-r*.16,tot=r*Math.min(2.9,F.W/r*.84),W0=shuffle([.16,.26,.2,.3,.14,.24,.18,.28,.22,.16]),k=tot/(W0.reduce((a,c)=>a+c,0)*r);let x=F.W/2-tot/2;const a=RI(1,4),c2=RI(6,8);W0.forEach((q,i)=>{const w=q*r*k-r*.02,h=r*pick([1.28,1.42,1.56,1.7]),y=hy-h,c=i===c2?LC.p:i===a||i===(a+3)%10?LC.f:null,o=c?hexmix(c,LC.m,.5):ink2(.25);c?box(x,y,w,h,c):ln(`M${f1(x+2)} ${f1(hy)}V${f1(y+2)}h${f1(w-4)}V${f1(hy)}`,ink2(0),CW+1);const ty=q>.21?i%2:2;if(ty===0)for(const z of[.1,.14,.82,.86])sl(x+w*.16,y+h*z,x+w*.84,y+h*z,o,CW);if(ty===1){for(let j=1;j<6;j++)sl(x+w*j/6,y+h*.12,x+w*j/6,y+h*.88,o,CW)}if(ty===2){sl(x+w/2,y+h*.16,x+w/2,y+h*.66,o,CW+1);box(x+w/2-r*.022,y+h*.8,r*.044,r*.044,o)}x+=w+r*.02});across(F,hy+CW,LC.f,CM);across(F,hy+r*.08,ink2(.4));across(F,hy+r*.13,ink2(.6))},
+Sail(F){const{r,t,b}=F,x=pick(F.xs),hy=b-r*.38,top=t+r*.02,ft=hy-r*.26,s=sgn2(),X=k=>f1(x+s*k*r),main=`M${X(.04)} ${f1(top)}C${X(.5)} ${f1(mix(top,ft,.3))} ${X(.86)} ${f1(mix(top,ft,.66))} ${X(.9)} ${f1(ft)}Q${X(.46)} ${f1(ft+r*.05)} ${X(.04)} ${f1(ft)}Z`,jib=`M${X(-.05)} ${f1(top+r*.2)}C${X(-.22)} ${f1(mix(top,ft,.55))} ${X(-.44)} ${f1(mix(top,ft,.8))} ${X(-.7)} ${f1(ft)}Q${X(-.36)} ${f1(ft+r*.04)} ${X(-.05)} ${f1(ft-r*.05)}Z`;
+  disc(x-s*r*1.05,hy-r*.95,r*.17,LC.p);shape(main);hatch(main,x-r,top,x+r,ft+r*.1,s*.16,r*.085,cutF(.42),CW);hatch(jib,x-r,top,x+r,ft+r*.1,Math.PI/2+s*.46,r*.055,ink2(.1),CW);ln(jib,LC.f,CW+1);sl(x,top-r*.02,x,hy-r*.14,LC.f,CW+3);shape(`M${X(-.82)} ${f1(hy-r*.17)}L${X(1)} ${f1(hy-r*.17)}Q${X(.86)} ${f1(hy)} ${X(.6)} ${f1(hy)}L${X(-.5)} ${f1(hy)}Q${X(-.7)} ${f1(hy-r*.04)} ${X(-.82)} ${f1(hy-r*.17)}Z`);waterF(F,hy,x+s*r*.06,r*.62)}
+};
+// detailed illustrations (Vase, Leaf, Peak...) switched off at the user's request
+// ICON format, 1000 × 1000: one thin outline drawing, centred, about two thirds of the card
+let IW=8,IC='#fff';
+const iP=(...p)=>'M'+p.map(q=>q.map(f1).join(' ')).join('L')+'Z',iL=(...p)=>'M'+p.map(q=>q.map(f1).join(' ')).join('L');
+const iC=(x,y,r)=>`M${f1(x-r)} ${f1(y)}a${f1(r)} ${f1(r)} 0 1 0 ${f1(2*r)} 0a${f1(r)} ${f1(r)} 0 1 0 ${f1(-2*r)} 0Z`;
+const iE=(x,y,a,b)=>`M${f1(x-a)} ${f1(y)}a${f1(a)} ${f1(b)} 0 1 0 ${f1(2*a)} 0a${f1(a)} ${f1(b)} 0 1 0 ${f1(-2*a)} 0Z`;
+const iR=(x,y,w,h)=>iP([x,y],[x+w,y],[x+w,y+h],[x,y+h]);
+const iA=(x,y,r,a0,a1)=>{const s=[x+Math.cos(a0)*r,y+Math.sin(a0)*r],e=[x+Math.cos(a1)*r,y+Math.sin(a1)*r];return`M${f1(s[0])} ${f1(s[1])}A${f1(r)} ${f1(r)} 0 ${Math.abs(a1-a0)>Math.PI?1:0} ${a1>a0?1:0} ${f1(e[0])} ${f1(e[1])}`};
+const ip=(...d)=>put(`<path d="${d.join('')}" stroke="${IC}" stroke-width="${IW}" stroke-linejoin="miter" fill="none"/>`);
+const ICON={
+Funnel(){const v=pick([[180,420,140,150,370,470],[200,400,120,120,330,520]]),[x0,y0,w0,h0,x1,H]=v,X2=820;ip(iR(x0,500-h0/2,w0*.7,h0),iL([x0+w0*.7,500-h0/2],[x1,500-H/2],[x1,500+H/2],[x0+w0*.7,500+h0/2]),iR(x1,500-H/2,X2-x1,H))},
+Stack(){const n=pick([3,4]),s=pick([300,340]),d=(n===3?70:52);for(let i=0;i<n;i++)ip(iR(500-s/2-(n-1)*d/2+i*d,500-s/2+(n-1)*d/2-i*d,s,s))},
+Book(){const w=300,h=pick([380,420]),t=500-h/2,l=pick([40,60]);ip(iL([500,t+l],[500-w,t],[500-w,t+h-l],[500,t+h]),iL([500,t+l],[500+w,t],[500+w,t+h-l],[500,t+h]),iL([500,t+l],[500,t+h]));if(chance(.6))for(let i=1;i<4;i++)ip(iL([500+60,t+l+i*70-10],[500+w-60,t+i*70+20-10]))},
+Frame(){const s=pick([560,620]),r=pick([.32,.36,.4])*s;ip(iR(500-s/2,500-s/2,s,s),iC(500,500,r));if(chance(.5))ip(iL([500-s/2,500],[500+s/2,500]))},
+Rings(){const n=pick([3,4]),R0=300;for(let i=0;i<n;i++){const r=R0*(1-i/n);ip(iC(500,500+R0-r,r))}},
+Door(){const w=pick([200,230]),h=pick([560,600]),b=500+h/2;ip(`M${500-w} ${b}V${b-h+w}A${w} ${w} 0 0 1 ${500+w} ${b-h+w}V${b}Z`);if(chance(.6))ip(`M${500-w*.55} ${b}V${b-h+w+20}A${w*.55} ${w*.55} 0 0 1 ${500+w*.55} ${b-h+w+20}V${b}`);ip(iL([500-w-90,b],[500+w+90,b]))},
+Sunrise(){const r=pick([180,210]),y=pick([600,620]);ip(iA(500,y,r,Math.PI,TAU),iL([170,y],[830,y]));for(let i=1;i<8;i++){const a=Math.PI+i/8*Math.PI;ip(iL([500+Math.cos(a)*(r+50),y+Math.sin(a)*(r+50)],[500+Math.cos(a)*(r+120),y+Math.sin(a)*(r+120)]))}if(chance(.5))ip(iL([260,y+90],[740,y+90]))},
+Moon(){const r=290,k=pick([.42,.55]);ip(`M500 ${500-r}A${r} ${r} 0 1 0 ${f1(500+r*Math.sin(.01))} ${500+r}A${f1(r*.82)} ${r} 0 1 1 500 ${500-r}Z`.replace(`A${f1(r*.82)}`,`A${f1(r*k*1.6)}`));if(chance(.5))ip(iC(700,300,26))},
+Cube(){const s=pick([230,260]),h=s*.58,c=[500,500];const T=[c[0],c[1]-s],L0=[c[0]-s*.87,c[1]-s/2],R0=[c[0]+s*.87,c[1]-s/2],B=[c[0],c[1]+s],LB=[c[0]-s*.87,c[1]+s/2],RB=[c[0]+s*.87,c[1]+s/2];ip(iP(T,R0,RB,B,LB,L0),iL(L0,c,R0),iL(c,B));if(chance(.4))ip(iL([c[0]-s*.43,c[1]-s*.75],[c[0]+s*.43,c[1]-s*.25]))},
+Pyramid(){const w=pick([330,360]),h=pick([300,340]),k=pick([.1,.2]);const T=[500,500-h],L0=[500-w,500+h*.7],R0=[500+w,500+h*.7],M0=[500+w*k*2,500+h*.95];ip(iP(T,L0,M0,R0),iL(T,M0))},
+Overlap(){const r=pick([200,220]),d=pick([110,130]);ip(iC(500-d,500,r),iC(500+d,500,r));if(chance(.5))ip(iL([500-d-r,500],[500+d+r,500]))},
+Spiral(){const PH=1.618,h=pick([380,420]),w=h*PH,x0=500-w/2,y0=500-h/2;let x=x0,y=y0,a=w,b=h,d='';ip(iR(x0,y0,w,h));for(let i=0;i<6;i++){const k=i%4,s=Math.min(a,b),sx=k===2?x+a-s:x,sy=k===3?y+b-s:y,c=[[sx+s,sy+s],[sx,sy+s],[sx,sy],[sx+s,sy]][k],v=[[0,-1],[1,0],[0,1],[-1,0]][k];if(!i)d=`M${f1(c[0]-s)} ${f1(c[1])}`;d+=`A${f1(s)} ${f1(s)} 0 0 1 ${f1(c[0]+v[0]*s)} ${f1(c[1]+v[1]*s)}`;if(i<3){if(k===0)ip(iL([sx+s,y],[sx+s,y+b]));if(k===1)ip(iL([x,sy+s],[x+a,sy+s]));if(k===2)ip(iL([sx,y],[sx,y+b]))}if(k===0){x+=s;a-=s}if(k===1){y+=s;b-=s}if(k===2)a-=s;if(k===3)b-=s}ip(d)},
+Eye(){const w=pick([320,340]),h=pick([170,200]);ip(`M${500-w} 500Q500 ${500-h*2} ${500+w} 500Q500 ${500+h*2} ${500-w} 500Z`,iC(500,500,h*.7));if(chance(.5))ip(iC(500,500,h*.3))},
+Leaf(){const L0=pick([560,600]),w=pick([170,200]),a=-Math.PI/4,x=500-Math.cos(a)*L0/2,y=500-Math.sin(a)*L0/2,q=((L0/2)**2+w*w)/(2*w),u=x+Math.cos(a)*L0,v=y+Math.sin(a)*L0;ip(`M${f1(x)} ${f1(y)}A${f1(q)} ${f1(q)} 0 0 1 ${f1(u)} ${f1(v)}A${f1(q)} ${f1(q)} 0 0 1 ${f1(x)} ${f1(y)}Z`,iL([x-70,y+70],[u,v]));if(chance(.6))for(let i=1;i<4;i++){const t=i/4,p=[x+(u-x)*t,y+(v-y)*t];ip(iL(p,[p[0]+60,p[1]+40]),iL(p,[p[0]-40,p[1]-60]))}},
+Waves(){const n=pick([3,4]),A=pick([50,60]),g=pick([90,110]);for(let i=0;i<n;i++){const y=500+(i-(n-1)/2)*g;let d=`M180 ${y}`;for(let k=0;k<4;k++)d+=`Q${200+k*160} ${y-(k%2?-1:1)*A*2} ${f1(260+k*160)} ${y}`;ip(d.replace(/M180/,'M180'))}},
+Mountain(){const s=pick([1,1.08]);ip(iL([170,720],[420,320*s+20],[560,520],[640,440],[830,720]),iL([170,720],[830,720]));ip(iC(pick([660,700]),280,56));if(chance(.5))ip(iL([340,451],[420,340*s],[470,420]))},
+Bookmark(){const w=pick([200,230]),h=pick([560,600]),t=500-h/2;ip(iP([500-w/2,t],[500+w/2,t],[500+w/2,t+h],[500,t+h-w*.55],[500-w/2,t+h]));if(chance(.6))ip(iL([500-w/2,t+90],[500+w/2,t+90]))},
+Page(){const w=pick([380,420]),h=pick([520,560]),f=120,x=500-w/2,y=500-h/2;ip(iL([x,y],[x+w-f,y],[x+w,y+f],[x+w,y+h],[x,y+h],[x,y]),iL([x+w-f,y],[x+w-f,y+f],[x+w,y+f]));for(let i=0;i<4;i++)ip(iL([x+70,y+200+i*75],[x+w-(i===3?190:70),y+200+i*75]))},
+Quarters(){const s=280,x=500-s,y=500-s;ip(iR(x,y,2*s,2*s),iL([500,y],[500,y+2*s]),iL([x,500],[x+2*s,500]));const k=pick([0,1,2,3]),Q=[[x,500,-Math.PI/2,0],[500,500,-Math.PI,-Math.PI/2],[500,y,Math.PI/2,Math.PI],[x,y,0,Math.PI/2]][k];ip(iA(Q[0],Q[1],s,Q[2],Q[3]));if(chance(.6)){const Z=[[500+s/2,y+s/2],[x+s/2,500+s/2]][k%2];ip(iC(Z[0],Z[1],s*.32))}},
+Diamond(){const r=pick([300,320]);ip(iC(500,500,r),iP([500,500-r],[500+r,500],[500,500+r],[500-r,500]));if(chance(.5))ip(iC(500,500,r*.5))},
+Hourglass(){const w=pick([210,240]),h=pick([300,320]);ip(iL([500-w-40,500-h],[500+w+40,500-h]),iL([500-w-40,500+h],[500+w+40,500+h]),iL([500-w,500-h],[500-30,500-20],[500-30,500+20],[500-w,500+h]),iL([500+w,500-h],[500+30,500-20],[500+30,500+20],[500+w,500+h]))},
+Columns(){const n=pick([3,4]),w=n===3?110:84,g=n===3?170:136,h=pick([420,460]);for(let i=0;i<n;i++){const x=500+(i-(n-1)/2)*g;ip(iR(x-w/2,500-h/2,w,h))}ip(iR(500-(n*g)/2-10,500-h/2-50,n*g+20,50),iL([500-(n*g)/2-30,500+h/2+40],[500+(n*g)/2+30,500+h/2+40]))},
+Stairs(){const n=pick([4,5]),s=520/n;let d=`M240 760`;for(let i=0;i<n;i++)d+=`V${f1(760-(i+1)*s)}H${f1(240+(i+1)*s)}`;d+=`V760Z`;ip(d);if(chance(.5))ip(iC(240+s*.5,240+s*.5,s*.35))},
+Cylinder(){const a=pick([200,230]),b=a*.32,h=pick([380,420]),t=500-h/2;ip(iE(500,t,a,b),iL([500-a,t],[500-a,t+h]),iL([500+a,t],[500+a,t+h]),`M${500-a} ${t+h}A${a} ${b} 0 0 0 ${500+a} ${t+h}`);if(chance(.5))ip(`M${500-a} ${t+h/2}A${a} ${b} 0 0 0 ${500+a} ${t+h/2}`)},
+Window(){const w=pick([230,250]),h=pick([540,580]),b=500+h/2;ip(`M${500-w} ${b}V${b-h+w}A${w} ${w} 0 0 1 ${500+w} ${b-h+w}V${b}Z`,iL([500,b-h],[500,b]),iL([500-w,b-h+w],[500+w,b-h+w]));if(chance(.5))ip(iL([500-w,b-h+w+(h-w)/2],[500+w,b-h+w+(h-w)/2]))},
+Bridge(){const y=pick([580,600]);ip(iL([160,y-140],[840,y-140]),iL([160,y-110],[840,y-110]));for(const x of[330,670])ip(iA(x,y,140,Math.PI,TAU));ip(iL([160,y],[190,y]),iL([470,y],[530,y]),iL([810,y],[840,y]));ip(iL([190,y],[190,y-110]),iL([470,y],[470,y-110]),iL([530,y],[530,y-110]),iL([810,y],[810,y-110]));if(chance(.6))ip(iL([260,y+80],[740,y+80]))},
+Sail(){const s=sgn2();ip(iP([500,180],[500,640],[500+s*280,640]),iP([500-s*30,260],[500-s*30,640],[500-s*230,640]),iL([250,700],[750,700],[690,790],[310,790],[250,700]))},
+Vase(){ip(`M430 200H570V280C570 330 720 380 720 560C720 700 640 800 500 800C360 800 280 700 280 560C280 380 430 330 430 280Z`);if(chance(.6))ip(iL([300,520],[700,520]),iL([288,600],[712,600]))},
+Shell(){const N=2.6,G=2.4,Q=330,P=a=>{const k=Q*G**(a/TAU-N);return[500+Math.cos(a)*k,520+Math.sin(a)*k]},e=N*TAU,pts=[];for(let i=0;i<=90;i++)pts.push(P(i/90*e));ip('M'+pts.map(p=>p.map(f1).join(' ')).join('L'));for(let i=1;i<7;i++){const a=e-i*TAU/7,A=P(a),B=P(a-TAU);ip(iL(A,B))}ip(iL(P(e),P(e-TAU)))},
+Target(){const n=pick([3,4]);for(let i=1;i<=n;i++)ip(iC(500,500,320*i/n));if(chance(.5))ip(iL([500,140],[500,860]),iL([140,500],[860,500]))},
+Fan(){const n=pick([6,8]),r=pick([520,560]),o=[250,750];for(let i=0;i<=n;i++){const a=-i/n*Math.PI/2;ip(iL(o,[o[0]+Math.cos(a)*r,o[1]+Math.sin(a)*r]))}ip(iA(o[0],o[1],r,-Math.PI/2,0),iA(o[0],o[1],r*.45,-Math.PI/2,0))},
+Tree(){const r=pick([210,240]),c=[500,400];ip(iC(c[0],c[1],r),iL([500,c[1]+r],[500,800]),iL([330,800],[670,800]));if(chance(.6))ip(iL([500,c[1]+r*.6],[500,c[1]-r*.4]),iL([500,c[1]+r*.2],[500-r*.42,c[1]-r*.25]),iL([500,c[1]],[500+r*.42,c[1]-r*.45]))},
+Cup(){const r=pick([220,240]),y=pick([430,460]);ip(`M${500-r} ${y}H${500+r}A${r} ${r} 0 0 1 ${500-r} ${y}Z`,iC(500+r+30,y+70,60),iL([500-r-60,y+r+50],[500+r+60,y+r+50]));for(const k of[-1,0,1])ip(`M${500+k*90} ${y-60}c-30 -40 30 -70 0 -110c-20 -30 20 -50 0 -70`)},
+Lamp(){ip(iL([500,150],[500,300]),`M330 420A170 140 0 0 1 670 420Z`,iL([330,420],[260,800]),iL([670,420],[740,800]),iL([230,800],[770,800]));if(chance(.6))ip(iL([400,560],[600,560]),iL([360,680],[640,680]))},
+Planes(){const n=pick([3,4]),w=pick([300,320]),h=w*.5,g=pick([90,110]);for(let i=0;i<n;i++){const y=500+(i-(n-1)/2)*g;ip(iP([500,y-h],[500+w,y],[500,y+h],[500-w,y]))}},
+Orb(){const r=pick([280,300]);ip(iC(500,500,r));for(const k of[.35,.7])ip(iE(500,500,r,r*k));ip(iL([500,500-r],[500,500+r]))},
+Arches(){const n=pick([3,4]),r=n===3?100:78,y=620;for(let i=0;i<n;i++){const x=500+(i-(n-1)/2)*(2*r+20);ip(`M${x-r} ${y+120}V${y}A${r} ${r} 0 0 1 ${x+r} ${y}V${y+120}`)}ip(iL([160,y+120],[840,y+120]),iL([200,y-r-60],[800,y-r-60]))}
+};
+function iconSVG(s,w=1000,h=1000){
+  const t=LT[s.color],c=t[(s.seed>>>3)%t.length].split(' ').map(n=>K[n]);LC={m:K[s.color],l:c[0],f:c[1],p:c[2],d:c[3]};const lum=h=>{const[a,b,c]=rgb(h).map(v=>(v/=255)<=.04?v/12.9:((v+.055)/1.055)**2.4);return .2126*a+.7152*b+.0722*c},con=h=>{const a=lum(h),b=lum(LC.m);return(Math.max(a,b)+.05)/(Math.min(a,b)+.05)};IC=[LC.l,LC.f,LC.p].sort((a,b)=>con(b)-con(a))[0];
+  rnd=mulberry(s.seed);art=[];const flip=rnd()<.5&&!['Page','Lines','Book'].includes(s.mode);ICON[s.mode]();
+  return`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 1000" width="${w}" height="${h}" fill="none"><path fill="${LC.m}" d="M0 0h1000v1000H0z"/><g${flip?' transform="matrix(-1 0 0 1 1000 0)"':''}>${art.join('')}</g></svg>`}
+
+return{modes:Object.keys(LINE),cards:Object.keys(CARD),squares:Object.keys(SQUARE),icons:Object.keys(ICON),svg:(s,w,h)=>s.card==='icon'?iconSVG(s,w===1600?1000:w,w===1600?1000:h):s.card==='square'?squareSVG(s,w===1600?1000:w,w===1600?1000:h):s.card?cardSVG(s,w===1600?960:w,w===1600?1114:h):lineSVG(s,w,h)}})();
+
+/* ═════════ OVERPRINT: three transparent inks on paper ═════════ */
+const OVERPRINT=(()=>{
+const INKS={navy:['sky ochre','peri peach'],peri:['peach sky','ochre mist'],pine:['teal peach','sage oat'],teal:['ochre mist','peach sky'],moss:['sage peach','ochre oat'],sage:['ochre mist','peach teal'],ochre:['teal peach','clay sky'],clay:['ochre sky','peach teal'],brown:['ochre sky','clay peach'],wine:['clay peach','ochre sky'],ink:['clay peach','peri sky'],paper:['peri ochre','teal clay']};
+const f1=v=>+v.toFixed(1),pt=(...a)=>a.map(f1).join(' '),sgn=()=>pick([-1,1]);let A=[],I=[];
+const ink=(d,c,x='')=>A.push(`<path d="${d}" fill="${I[c]}" fill-opacity=".78"${x}/>`);
+const poly=(...p)=>'M'+p.map(q=>pt(...q)).join('L')+'Z',box=(x,y,w,h)=>`M${pt(x,y)}h${f1(w)}v${f1(h)}h${f1(-w)}Z`;
+const circ=(x,y,r)=>`M${pt(x-r,y)}a${pt(r,r)} 0 1 1 ${f1(2*r)} 0a${pt(r,r)} 0 1 1 ${f1(-2*r)} 0Z`;
+// a ruler of uneven ticks, drawn as one path
+const ticks=(x,y,w,h,c)=>{let d='',q=x;while(q<x+w-4){const k=Math.min(pick([4,4,8,8,14,22]),x+w-q);d+=box(q,y,k,h);q+=k+pick([10,14,20,28])}ink(d,c)};
+const stripes=(x,y,w,h,n,c,r=.5)=>{let d='';for(let i=0;i<n;i++)d+=box(x,y+i*h/n,w,h/n*r);ink(d,c)};
+const V={
+Triangle(){const c=250,x0=50,up=sgn(),cx=pick([550,800,1050]),cy=450+up*30,o=RI(0,1);
+  for(let y=0;y<3;y++)for(let x=0;x<6;x++)if((x+y+o)&1)ink(box(x0+x*c+15,75+y*c+15,c-30,c-30),1);
+  const T=r=>[0,1,2].map(k=>{const a=-up*Math.PI/2+k*TAU/3;return[cx+Math.cos(a)*r,cy+up*50+Math.sin(a)*r]}),a=T(500),b=T(R(150,190));
+  for(let k=0;k<3;k++){const j=(k+1)%3;ink(poly(a[k],a[j],b[j],b[k]),k===2?2:0)}ink(poly(...b),1);
+  ticks(50,312,1500,26,0);ticks(50,562,1500,26,pick([0,2]))},
+Circles(){const r=R(270,310),s=sgn(),X=x=>s>0?x:1600-x;
+  ink(circ(X(520),450,r),0);ink(circ(X(850),450+sgn()*70,r),1);ink(circ(X(1150),450,r*.82),2);
+  const y=R(540,600);stripes(0,y,1600,210,5,pick([0,1,2]),.46);ink(box(X(850)-60,0,120,900),2);ticks(60,y-60,1480,26,0)},
+Bands(){const a=R(.5,.75),t=1/Math.tan(a),B=(x,w,c,s)=>{const d=s*900*t/2;ink(poly([x-d,0],[x-d+w,0],[x+d+w,900],[x+d,900]),c)};
+  let x=R(-60,120);for(const c of shuffle([0,1,2,0,1])){const w=R(120,300);B(x,w,c,1);x+=w+R(30,150)}
+  x=R(150,500);for(const c of shuffle([0,2,1])){const w=R(90,260);B(x,w,c,-1);x+=w+R(80,240)}
+  for(let i=0;i<9;i++)B(1180+i*38,7,0,1);ticks(60,R(120,220),1480,24,0)},
+Pages(){const n=6,cx=800,cy=1160,o=shuffle([0,1,2,0,1,2]);
+  for(let i=0;i<n;i++){const a=mix(-52,52,i/(n-1)),tr=` transform="rotate(${f1(a)} ${cx} ${cy})"`;ink(box(cx-170,170,340,900),o[i],tr);
+    if(i%2){let d='';for(let k=0;k<6;k++)d+=box(cx-120,240+k*54,k===5?120:240,20);ink(d,o[(i+1)%n],tr)}}
+  ink(circ(cx,cy-120,R(330,380)),0)},
+Arcs(){const c=450,Q=(x,y,k,r=c)=>{const[a,b,u,v]=[[x,y,1,1],[x+c,y,-1,1],[x+c,y+c,-1,-1],[x,y+c,1,-1]][k];return`M${a} ${b}h${f1(u*r)}A${pt(r,r)} 0 0 ${u*v>0?1:0} ${a} ${f1(b+v*r)}Z`},x0=-100;
+  for(let y=0;y<2;y++)for(let x=0;x<4;x++){const k=RI(0,3),s=shuffle([0,1,2]);ink(Q(x0+x*c,y*c,k),s[0]);if(chance(.75))ink(Q(x0+x*c,y*c,(k+pick([1,2,3]))%4),s[1]);if(chance(.4))stripes(x0+x*c,y*c,c,c,6,s[2],.4)}
+  ticks(50,437,1500,26,0)},
+Steps(){const n=8,g=200,ph=R(0,TAU),H=(i,q)=>430+Math.sin(i*.9+ph+q)*190;
+  let a='',b='';for(let i=0;i<n;i++){a+=box(i*g,900-H(i,0),g-26,920);b+=box(i*g-g/2,-20,g-26,H(i,2)+20)}b+=box(n*g-g/2,-20,g-26,H(n,2)+20);ink(a,0);ink(b,1);
+  stripes(0,R(300,420),1600,180,3,2,.6);ticks(0,R(620,680),1600,26,0)},
+Cross(){const g=200;for(let y=0;y<5;y++)for(let x=0;x<8;x++){if((x+y)%2===0)continue;ink(box(x*g+20,y*g-30,g-40,g-40),pick([1,1,2]))}
+  const cx=pick([500,800,1100]),r=R(300,350);ink(circ(cx,450,r)+circ(cx,450,r*.52),0,' fill-rule="evenodd"');const s=sgn();ink(poly([cx+s*60,-10],[cx+s*260,-10],[cx-s*260,910],[cx-s*460,910]),2);ticks(0,437,1600,26,0)}
+};
+return{modes:Object.keys(V),svg(s,w,h){const M=s.color,t=INKS[M][(s.seed>>>3)%INKS[M].length].split(' ');rnd=mulberry(s.seed);A=[];I=[K[t[0]],K[t[1]],lumOf(K[M])<.3?K.clay:K.navy];V[s.mode]();
+  return`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 900" width="${w}" height="${h}"><g><path fill="${K[M]}" d="M0 0h1600v900H0z"/>${A.join('')}</g></svg>`}}
+})();
+
+/* ═════════ GLASS: a sharp pattern, blurred more and more inside a soft shape ═════════ */
+const GLASS=(()=>{
+const f1=v=>+v.toFixed(1);let W,H,M0,cx,cy,p,X0,Y0,X1,Y1;
+const circ=(x,y,r)=>`M${f1(x-r)} ${f1(y)}a${f1(r)} ${f1(r)} 0 1 0 ${f1(2*r)} 0a${f1(r)} ${f1(r)} 0 1 0 ${f1(-2*r)} 0Z`;
+const ell=(x,y,a,b)=>`M${f1(x-a)} ${f1(y)}a${f1(a)} ${f1(b)} 0 1 0 ${f1(2*a)} 0a${f1(a)} ${f1(b)} 0 1 0 ${f1(-2*a)} 0Z`;
+const rect=(x,y,w,h)=>`M${f1(x)} ${f1(y)}h${f1(w)}v${f1(h)}h${f1(-w)}Z`;
+const arch=(x,top,w,bot)=>`M${f1(x-w)} ${f1(bot)}V${f1(top+w)}a${f1(w)} ${f1(w)} 0 0 1 ${f1(2*w)} 0V${f1(bot)}Z`;
+const pill=(x,y,w,h)=>`M${f1(x-w)} ${f1(y+w)}a${f1(w)} ${f1(w)} 0 0 1 ${f1(2*w)} 0V${f1(y+h-w)}a${f1(w)} ${f1(w)} 0 0 1 ${f1(-2*w)} 0Z`;
+const poly=P=>'M'+P.map(q=>q.map(f1).join(' ')).join('L')+'Z';
+const from=(c,s,lo)=>c-Math.ceil((c-lo)/s)*s;
+// the patterns: paths in the second color over the main color, overdrawn past the edges so the blur has no seams
+const P={
+Stripes(){const r=pick([.5,.5,.4,.6]);let d='';for(let y=from(cy,p,Y0);y<Y1;y+=p)d+=rect(X0,y,X1-X0,p*r);return d},
+Bars(){const r=pick([.5,.4]);let d='';for(let x=from(cx,p,X0);x<X1;x+=p)d+=rect(x,Y0,p*r,Y1-Y0);return d},
+Checkers(){const s=p*pick([.9,1.2]);let d='';for(let j=0,y=from(cy,s,Y0);y<Y1;y+=s,j++)for(let i=0,x=from(cx,s,X0);x<X1;x+=s,i++)if((i+j)%2)d+=rect(x,y,s,s);return d},
+Rings(){const o=pick([[cx,cy],[cx,cy],[cx,H],[cx,0]]),q=p*.5,R0=Math.hypot(W,H)*1.2;let d='';for(let r=Math.ceil(R0/q/2)*2*q;r>0;r-=2*q)d+=circ(o[0],o[1],r)+(r-q>0?circ(o[0],o[1],r-q):'');return{d,rule:1}},
+Waves(){const A=p*R(.35,.6),L=M0*pick([.35,.5,.7]);let d='';for(let y=Y0;y<Y1;y+=p){const top=[],bot=[];for(let x=X0;x<=X1;x+=10){const v=Math.sin(x/L*TAU)*A;top.push([x,y+v]);bot.unshift([x,y+v+p*.5])}d+=poly([...top,...bot])}return d},
+Diagonal(){const a=pick([-1,1])*pick([30,45]),Q=Math.hypot(W,H);let d='';for(let y=-Q;y<Q+H;y+=p)d+=rect(-Q,y,2*Q+W,p*.5);return{d,t:`rotate(${a} ${cx} ${cy})`}},
+Dots(){const s=p*1.05,r=s*pick([.28,.34]);let d='';for(let j=0,y=from(cy,s,Y0);y<Y1;y+=s,j++)for(let x=from(cx,s,X0)+(j%2?s/2:0);x<X1;x+=s)d+=circ(x,y,r);return d},
+Rays(){const n=pick([28,36,44]),Q=Math.hypot(W,H)*1.5,o=pick([[cx,cy],[cx,H],[cx,H*.62]]);let d='';for(let i=0;i<n;i++){const a=i/n*TAU,b=a+TAU/n/2;d+=poly([o,[o[0]+Math.cos(a)*Q,o[1]+Math.sin(a)*Q],[o[0]+Math.cos(b)*Q,o[1]+Math.sin(b)*Q]])}return d},
+Grid(){const s=p*1.1,w=s*pick([.16,.22]);let d='';for(let x=from(cx,s,X0);x<X1;x+=s)d+=rect(x-w/2,Y0,w,Y1-Y0);for(let y=from(cy,s,Y0);y<Y1;y+=s)d+=rect(X0,y-w/2,X1-X0,w);return{d,rule:0}},
+Chevron(){const s=p*1.4,h=p*.5;let d='';for(let y=Y0;y<Y1;y+=p){const top=[],bot=[];for(let i=0,x=X0;x<=X1+s;x+=s/2,i++){const v=i%2?h:0;top.push([x,y+v]);bot.unshift([x,y+v+p*.5])}d+=poly([...top,...bot])}return d},
+Gradient(){let d='';const up=chance(.5),y0=from(cy,p,Y0),n=Math.ceil((Y1-y0)/p);for(let i=0;i<n;i++){const y=y0+i*p,t=clamp((y-0)/H,0,1),k=.12+.76*(up?t:1-t);d+=rect(X0,y+(p-p*k)/2,X1-X0,p*k)}return d},
+Scales(){return{scales:1}},
+Tiles(){const s=p*1.6;let d='';for(let y=from(cy,s,Y0);y<Y1;y+=s)for(let x=from(cx,s,X0);x<X1;x+=s){const k=RI(0,3),sx=k===1||k===2?-1:1,sy=k>=2?-1:1,ox=sx>0?x:x+s,oy=sy>0?y:y+s;d+=`M${f1(ox)} ${f1(oy)}L${f1(ox+sx*s)} ${f1(oy)}A${f1(s)} ${f1(s)} 0 0 ${sx*sy>0?1:0} ${f1(ox)} ${f1(oy+sy*s)}Z`}return d}
+};
+// the blur window, placed anywhere: f(x,y) → a shape at scale k
+const SHAPES={
+circle:(x,y,z)=>{const r=M0*.33*z;return k=>circ(x,y,r*k)},
+arch:(x,y,z)=>{const w=M0*.27*z,t=y-M0*.3*z;return k=>arch(x,t+(1-k)*w*.9,w*k,H+M0)},
+pill:(x,y,z)=>{const w=M0*.17*z,h=H*.66*z;return k=>pill(x,y-h*k/2,w*k,h*k)},
+lens:(x,y,z)=>{const a=Math.min(W*.46,M0*.6*z),b=M0*.24*z;return k=>ell(x,y,a*k,b*k)},
+column:(x,y,z)=>{const w=M0*.2*z;return k=>rect(x-w*k,-M0,2*w*k,H+2*M0)},
+belt:(x,y,z)=>{const w=M0*.19*z;return k=>rect(-M0,y-w*k,W+2*M0,2*w*k)},
+pair:(x,y,z)=>{const r=M0*.19*z,o=M0*.23*z,v=W<H*1.2&&chance(.6),A=v?[x,y-o]:[x-o,y],B=v?[x,y+o]:[x+o,y];return k=>circ(...A,r*k)+circ(...B,r*k)},
+square:(x,y,z)=>{const s=M0*.3*z;return k=>{const q=s*k,c=q*.3;return`M${f1(x-q+c)} ${f1(y-q)}H${f1(x+q-c)}A${f1(c)} ${f1(c)} 0 0 1 ${f1(x+q)} ${f1(y-q+c)}V${f1(y+q-c)}A${f1(c)} ${f1(c)} 0 0 1 ${f1(x+q-c)} ${f1(y+q)}H${f1(x-q+c)}A${f1(c)} ${f1(c)} 0 0 1 ${f1(x-q)} ${f1(y+q-c)}V${f1(y-q+c)}A${f1(c)} ${f1(c)} 0 0 1 ${f1(x-q+c)} ${f1(y-q)}Z`}},
+diamond:(x,y,z)=>{const r=M0*.42*z;return k=>poly([[x,y-r*k],[x+r*k,y],[x,y+r*k],[x-r*k,y]])},
+blob:(x,y,z)=>{const r=M0*.32*z,ph=R(0,TAU),q=R(.08,.16);return k=>{const P0=[];for(let i=0;i<48;i++){const a=i/48*TAU,v=r*k*(1+q*Math.sin(3*a+ph));P0.push([x+Math.cos(a)*v,y+Math.sin(a)*v*1.1])}return poly(P0)}}
+};
+// brand palette (accent, deep, pairs) and a few softened tints of it
+const B={yellow:'#FFD105',lime:'#E0FF57',blue:'#0084FF',pink:'#FF3398',orange:'#F35100',brown:'#8A4400',olive:'#6D6D0E',navy:'#050F6C',dpink:'#700020',moss:'#242401',cream:'#FFF4C2',limel:'#E9FFAD',sky:'#C8E5FF',blush:'#FFC8DD'};
+const T=(c,t,w='#FFFFFF')=>mixHex(B[c]||c,w,t);
+const SOFT={blue:T('blue',.4),coral:mixHex(T('orange',.3),T('pink',.3),.45),peach:mixHex(T('yellow',.3),T('orange',.3),.4),lav:mixHex(B.sky,B.blush,.5),lavm:mixHex(T('blue',.42),T('pink',.42),.5),
+  rose:mixHex(T('pink',.4),T('orange',.4),.25),tang:T('orange',.22),gold:mixHex(B.yellow,B.orange,.18),butter:mixHex(B.yellow,B.cream,.45),mint:mixHex(B.limel,B.sky,.35),fog:mixHex(B.sky,'#E6E6DE',.55),sand:mixHex(B.cream,'#E8D8C4',.6),olivel:mixHex(B.olive,B.lime,.45),skym:T('blue',.62),navym:mixHex(B.navy,B.blue,.4),lavd:mixHex(B.navy,mixHex(T('blue',.42),T('pink',.42),.5),.45),dpinkm:mixHex(B.dpink,B.pink,.4),coralm:mixHex(T('orange',.15),T('pink',.15),.5),mossm:mixHex(B.moss,B.olive,.5),olivem:mixHex(B.olive,B.lime,.25),limes:mixHex(B.lime,B.limel,.5),apricot:mixHex(T('orange',.45),B.yellow,.3),brownm:mixHex(B.brown,B.orange,.35)};
+const dsat=h=>{const[a,b,c]=rgb(h),y=Math.round(a*.3+b*.59+c*.11),t=y.toString(16).padStart(2,'0');return mixHex(h,'#'+t+t+t,.22)},C=n=>dsat(B[n]||SOFT[n]);
+// each main color → ground/pattern pairs that sit close together, like light seen through blinds
+const PAIRS={navy:['navy navym','navy lavd','navym skym'],peri:['skym fog','lavm lav','blue skym','lav fog'],pine:['moss mossm','navy lavd','olivel mint'],teal:['skym mint','fog skym','olivel limel'],
+ moss:['moss mossm','mossm olivel','olive olivem'],sage:['olivel limel','limes limel','olivem olivel'],ochre:['gold butter','peach sand','apricot peach','butter sand'],
+ clay:['coral rose','coralm coral','apricot coral','tang coral'],brown:['brown brownm','brownm apricot','peach sand'],wine:['dpink dpinkm','rose blush','coral rose','dpinkm rose'],ink:['moss mossm','navy lavd','dpink dpinkm']};
+const lev=n=>[...Array(n)].map((_,i)=>i/n);
+return{modes:Object.keys(P),svg(s,w,h){
+  [W,H]=s.card==='tall'?[960,1114]:s.card?[1000,1000]:[1600,900];if(w===1600){w=W;h=H}M0=Math.min(W,H);cx=W/2;cy=H/2;
+  rnd=mulberry(s.seed);const L=PAIRS[s.color]||PAIRS.navy,pr=L[(s.seed>>>3)%L.length].split(' '),sw=chance(.35),g=C(pr[sw?1:0]),c=mixHex(C(pr[sw?0:1]),g,pick([0,.15,.3]));
+  p=M0*pick([.09,.11,.13,.16,.19]);const m=M0*.6;X0=-m;Y0=-m;X1=W+m;Y1=H+m;
+  let pat=P[s.mode]();if(typeof pat==='string')pat={d:pat};const id='g'+(s.seed>>>0).toString(36)+s.mode.slice(0,3);
+  let body;if(pat.scales){const q=p*1.2;body='';for(let y=Y0;y<Y1+q;y+=q*.5){const j=Math.round((y-Y0)/(q*.5));let a='',b='';for(let x=X0+(j%2?q:0);x<X1+q;x+=2*q){a+=circ(x,y,q);b+=circ(x,y,q*.6)}body+=`<path fill="${c}" d="${a}"/><path fill="${g}" d="${b}"/>`}}
+  else body=`<path fill="${c}"${pat.rule?' fill-rule="evenodd"':''} d="${pat.d}"${pat.t?` transform="${pat.t}"`:''}/>`;
+  // how the blur is laid out: a soft-edged shape anywhere, a ramp across the image, or a radial falloff
+  const amt=pick([.8,1,1,1.25,1.5,1.8]),n=7,soft=pick([.12,.2,.32]),kind=pick(['shape','shape','shape','ramp','ramp','radial','radial']),U=`x="${-W}" y="${-H}" width="${3*W}" height="${3*H}"`;
+  const at=pick([[.5,.5],[.5,.5],[.5,.38],[.5,.62],[.32,.5],[.68,.5],[.35,.35],[.65,.66],[.5,.75],[.5,.25]]),X=W*at[0],Y=H*at[1];
+  let defs=`<g id="${id}p"><path fill="${g}" d="M${-m} ${-m}h${W+2*m}v${H+2*m}h${-W-2*m}z"/>${body}</g>`,top='',mk;
+  if(kind==='shape'){const S=SHAPES[pick(Object.keys(SHAPES))](X,Y,R(.75,1.25)),fe=f1(M0*R(.04,.1));defs+=`<filter id="${id}m" filterUnits="userSpaceOnUse" ${U}><feGaussianBlur stdDeviation="${fe}"/></filter>`;mk=i=>`<path fill="#fff" filter="url(#${id}m)" d="${S(1.05-i/n*.8)}"/>`}
+  else{const prof=kind==='ramp'?pick(['up','down','mid','mid']):'r',stops=q=>[...Array(21)].map((_,j)=>{const t=j/20,f=prof==='up'?t:prof==='down'?1-t:prof==='mid'?1-Math.abs(2*t-1):1-t;return`<stop offset="${t}" stop-color="#fff" stop-opacity="${f1(clamp((f-q)/soft,0,1)*100)/100}"/>`}).join('');
+   const vert=chance(.7);mk=i=>{const q=.3+i/n*.62;if(kind==='ramp')defs+=`<linearGradient id="${id}r${i}" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="${vert?0:W}" y2="${vert?H:0}">${stops(q)}</linearGradient>`;else{const r=M0*R(.45,.75)*(i?1:1),sx=pick([1,1.4,.7]);defs+=`<radialGradient id="${id}r${i}" gradientUnits="userSpaceOnUse" cx="${f1(X)}" cy="${f1(Y)}" r="${f1(M0*.62)}" gradientTransform="translate(${f1(X)} ${f1(Y)}) scale(${W>H?1.4:1} ${W>H?1:1.15}) translate(${f1(-X)} ${f1(-Y)})">${stops(q)}</radialGradient>`}return`<rect ${U} fill="url(#${id}r${i})"/>`}}
+  for(let i=0;i<n;i++){const b=amt*p*(.03+.05*i+.005*i*i);const mm=mk(i);defs+=`<filter id="${id}b${i}" filterUnits="userSpaceOnUse" ${U}><feGaussianBlur stdDeviation="${f1(b)}"/></filter><mask id="${id}k${i}" maskUnits="userSpaceOnUse" ${U}>${mm}</mask>`;top+=`<g mask="url(#${id}k${i})"><use href="#${id}p" filter="url(#${id}b${i})"/></g>`}
+  return`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${W} ${H}" width="${w}" height="${h}"><defs>${defs}</defs><use href="#${id}p"/>${top}</svg>`}}
+})();
+
+/* ═════════ SOLID: a few large shapes, flat color ═════════ */
+const SOLID=(()=>{
+const HW=5,MW=14;                                   // line finish: the only two weights
+let LC={},art=[],FN='fill';
+const f1=v=>+v.toFixed(1),pt=(...a)=>a.map(f1).join(' ');
+// blend in OKLab so tints stay clean instead of going grey
+const toLab=h=>{const[r,g,b]=rgb(h).map(v=>{v/=255;return v<=.04045?v/12.92:((v+.055)/1.055)**2.4}),l=Math.cbrt(.4122214708*r+.5363325363*g+.0514459929*b),m=Math.cbrt(.2119034982*r+.6806995451*g+.1073969566*b),s=Math.cbrt(.0883024619*r+.2817188376*g+.6299787005*b);
+  return[.2104542553*l+.793617785*m-.0040720468*s,1.9779984951*l-2.428592205*m+.4505937099*s,.0259040371*l+.7827717662*m-.808675766*s]};
+const toHex=([L,a,b])=>{const l=(L+.3963377774*a+.2158037573*b)**3,m=(L-.1055613458*a-.0638541728*b)**3,s=(L-.0894841775*a-1.291485548*b)**3;
+  return'#'+[4.0767416621*l-3.3077115913*m+.2309699292*s,-1.2684380046*l+2.6097574011*m-.3413193965*s,-.0041960863*l-.7034186147*m+1.707614701*s].map(v=>{v=clamp(v,0,1);v=v<=.0031308?v*12.92:1.055*v**(1/2.4)-.055;return Math.round(clamp(v,0,1)*255).toString(16).padStart(2,'0')}).join('')};
+const hexmix=(a,b,t)=>{const x=toLab(a),y=toLab(b);return toHex(x.map((v,i)=>mix(v,y[i],t)))};
+const L1=h=>{const c=rgb(h);return(c[0]*.3+c[1]*.59+c[2]*.11)/255},far=(a,b)=>Math.abs(L1(a)-L1(b));
+const tone=t=>hexmix(LC.m,LC.l,clamp(t,0,1));       // steps from the main color toward the light color
+const isL=()=>FN==='line';
+
+// smooth path through points, written as clean cubics
+function curve(p){let o='M'+pt(...p[0]);
+  for(let i=0;i<p.length-1;i++){const a=p[Math.max(i-1,0)],b=p[i],c=p[i+1],e=p[Math.min(i+2,p.length-1)];
+    o+='C'+pt(b[0]+(c[0]-a[0])/6,b[1]+(c[1]-a[1])/6,c[0]-(e[0]-b[0])/6,c[1]-(e[1]-b[1])/6,c[0],c[1])}return o}
+const sample=(n,fn)=>Array.from({length:n+1},(_,i)=>fn(i/n));
+const between=(A,B)=>curve(A)+curve(B.slice().reverse()).replace('M','L')+'Z';
+const circ=(x,y,r)=>`M${pt(x-r,y)}a${pt(r,r)} 0 1 1 ${f1(2*r)} 0a${pt(r,r)} 0 1 1 ${f1(-2*r)} 0Z`;
+const box=(x,y,w,h,r=0)=>r?`M${pt(x+r,y)}h${f1(w-2*r)}a${r} ${r} 0 0 1 ${r} ${r}v${f1(h-2*r)}a${r} ${r} 0 0 1 ${-r} ${r}h${f1(2*r-w)}a${r} ${r} 0 0 1 ${-r} ${-r}v${f1(2*r-h)}a${r} ${r} 0 0 1 ${r} ${-r}Z`:`M${pt(x,y)}h${f1(w)}v${f1(h)}h${f1(-w)}Z`;
+const tail=(x,y,w,h)=>`M${pt(x,y)}h${f1(w)}v${f1(h)}l${pt(-w/2,-w*.42)}l${pt(-w/2,w*.42)}Z`;   // bookmark
+const fillp=(dd,c)=>art.push(`<path d="${dd}" fill="${c}"/>`);
+const line=(dd,c,w,cap)=>art.push(`<path d="${dd}" stroke="${c}" stroke-width="${f1(w)}"${cap?' stroke-linecap="round"':''}/>`);
+// three kinds of area. layer: quiet tint. form: the one light solid. mark: the one accent.
+const layer=(dd,t,dir)=>isL()?art.push(`<path d="${dd}" fill="${LC.m}" stroke="${tone(.45+t*.55)}" stroke-width="${HW}"/>`):fillp(dd,tone(t));
+const form=(dd,dir)=>fillp(dd,LC.f);
+const mark=(dd,dir)=>fillp(dd,LC.p);
+const wire=(dd,w)=>line(dd,LC.p,w??MW,1);
+const onForm=()=>far(LC.p,LC.f)>.2?LC.p:LC.m,onMark=()=>far(LC.f,LC.p)>.2?LC.f:LC.m;
+const bar=(x,y,w,h,kind,t)=>{const dd=box(x,y-h/2,w,h,f1(h/2-.1));kind==='mark'?mark(dd,'h'):kind==='form'?form(dd,'h'):layer(dd,t??.3,'h')};
+const look=()=>{},third=()=>pick([560,800,1040]),sgn=()=>pick([-1,1]);
+// an open book from the front, two plain pages
+const pagePts=(cx,by,w,s)=>`M${pt(cx,by)}C${pt(cx+s*w*.2,by-w*.2,cx+s*w*.64,by-w*.22,cx+s*w,by-w*.1)}v${f1(w*.46)}C${pt(cx+s*w*.64,by+w*.24,cx+s*w*.2,by+w*.26,cx,by+w*.46)}Z`;
+function bookAt(cx,by,w,flip){for(const s of[-1,1]){const dd=pagePts(cx,by,w,s);s===flip?form(dd,s<0?'h':'r'):fillp(dd,hexmix(LC.f,LC.m,.24))}}
+
+const VEC={
+/* ───── reading ───── */
+Spread(){                                            // an open book, one passage marked
+  const cx=800,w=R(560,620),by=R(285,305),h=R(440,480),s0=sgn(),k=RI(1,2);look(cx,450);
+  const pg=(s,d)=>`M${pt(cx,by+d)}C${pt(cx+s*w*.2,by-95+d,cx+s*w*.62,by-110+d,cx+s*w,by-50+d)}v${f1(h)}C${pt(cx+s*w*.62,by-110+h+d,cx+s*w*.2,by-95+h+d,cx,by+h+d)}Z`;
+  for(const s of[-1,1])layer(pg(s,46),.3,'h');
+  for(const s of[-1,1])s===s0?form(pg(s,0),s<0?'h':'r'):fillp(pg(s,0),hexmix(LC.f,LC.m,.14));
+  const y=by+70+k*105,c=LC.m;line(`M${pt(cx+s0*w*.2,y-58)}C${pt(cx+s0*w*.4,y-88,cx+s0*w*.6,y-90,cx+s0*w*.82,y-66)}`,onForm(),46,1);
+  mark(tail(cx-28,by-4,56,h+150),'v')},
+Pages(){                                             // pages fanning from the spine
+  const cx=800,by=R(770,800),n=5,len=R(700,750),hs=sgn(),hk=RI(1,3);look(cx,by-200,850);
+  const P=(s,k,u)=>{const t=k/n,a=mix(.06,Math.PI/2,t),b=a+mix(.55,0,t),q=len*mix(1,.9,t),c=[[0,0],[Math.cos(b)*q*.32,Math.sin(b)*q*.42],[Math.cos(a+.12*(1-t))*q*.64,Math.sin(a+.12*(1-t))*q*.72],[Math.cos(a)*q,Math.sin(a)*q]],v=1-u,z=[0,1].map(j=>3*c[1][j]*v*v*u+3*c[2][j]*v*u*u+c[3][j]*u**3);return[cx+s*z[0],by-z[1]]};
+  for(const s of[-1,1])for(let k=n-1;k>=0;k--){const A=sample(8,u=>P(s,k,u)),B=sample(8,u=>P(s,k+1,u)),dd=curve(A)+'L'+pt(...B[8])+curve(B.slice().reverse()).replace('M','L')+'Z';
+    s===hs&&k===hk?mark(dd,'v'):k===0?form(dd,'v'):layer(dd,[0,.62,.46,.32,.2][k],'v')}},
+Turn(){                                              // a page caught mid-turn
+  const cx=800,w=R(600,650),y0=225,h=R(490,520),s0=sgn(),lf=R(110,140),n=3;look(cx,430);
+  const pg=(s,a)=>{const x=Math.cos(a)*w,l=Math.sin(a)*lf;return`M${pt(cx,y0)}Q${pt(cx+s*x*.45,y0-40-l*1.1,cx+s*x,y0-l)}V${f1(y0+h-l*.3)}Q${pt(cx+s*x*.45,y0+h-30-l*.7,cx,y0+h)}Z`};
+  form(pg(-s0,0),'d');layer(pg(s0,0),.22,'v');
+  layer(pg(s0,.62),.44,'v');mark(pg(s0,1.02),'v')},
+Corner(){                                            // the folded corner of a page
+  const s=sgn(),w=R(760,880),x=800-w/2+s*R(40,120),y=R(90,130),c=R(250,330),X=v=>s>0?x+v:x+w-v;look(X(w-c/2),y+c/2,850);
+  layer(`M${pt(X(-70),y+80)}L${pt(X(w-70),y+80)}V920L${pt(X(-70),920)}Z`,.26,'v');
+  form(`M${pt(X(0),y)}L${pt(X(w-c),y)}L${pt(X(w),y+c)}V920L${pt(X(0),920)}Z`,'v');
+  mark(`M${pt(X(w-c),y)}V${f1(y+c-34)}Q${pt(X(w-c),y+c,X(w-c+34),y+c)}L${pt(X(w),y+c)}Z`,s>0?'d':'v')},
+Shelf(){                                             // spines, one pulled out
+  const by=790,n=RI(6,7),lean=chance(.5),ws=Array.from({length:n},()=>R(110,180)),sum=ws.reduce((a,b)=>a+b,0),k=(lean?1180:1330)/sum,hit=RI(1,n-2),fo=clamp(hit+pick([-2,-1,1,2]),0,n-1),ts=shuffle([.16,.28,.4,.52,.22,.34,.46]);let x=135;look(800,450,950);
+  ws.forEach((w0,i)=>{const w=w0*k,me=i===hit,h=R(420,590),dd=box(x,by-h-(me?90:0),w-10,h+(me?90:0),10);me?mark(dd,'v'):i===fo?form(dd,'v'):layer(dd,ts[i],'v');x+=w});
+  if(lean){const w=110,h=520,a=-.24,c=Math.cos(a),q=Math.sin(a),ox=x+h*-q+6,p=(u,v)=>pt(ox+u*c-v*q,by-w*-q*0+u*q+v*c);const L=[p(0,0),p(w,0),p(w,-h),p(0,-h)];layer(`M${L.join('L')}Z`,.4,'v')}
+  layer(box(-20,by,1640,140),isL()?.3:.1)},
+Pile(){                                              // a short stack of books
+  const n=4,hh=R(128,140),by=780,hit=RI(0,n-2),fo=pick([0,1,2,3].filter(i=>i!==hit)),ts=shuffle([.2,.34,.48,.28]),rx=sgn();look(800,480);
+  layer(box(-20,by,1640,140),isL()?.3:.1);
+  for(let i=0;i<n;i++){const w=R(680,960),x=800-w/2+R(-90,90),y=by-(i+1)*hh,dd=box(x,y+5,w,hh-10,18);i===hit?mark(dd,'h'):i===fo?form(dd,'h'):layer(dd,ts[i],'h');
+    if(i===n-1){const c=i===fo?onForm():LC.f,bx=800+rx*w*.24;fillp(tail(bx-32,y+5,64,hh*1.6),hit===i-1||c===LC.f?c:LC.p)}}},
+Passage(){                                           // one sentence worth keeping
+  const n=RI(4,5),g=n===4?178:148,h=n===4?92:78,y0=450-(n-1)*g/2,x0=120,x1=1480,hit=RI(1,n-2),left=chance(.5),cut=R(.34,.5);look(left?560:1040,y0+hit*g,1000);
+  for(let i=0;i<n;i++){const y=y0+i*g,end=i===n-1?R(700,980):x1-R(0,130),m=mix(x0,x1,cut),gp=34;
+    if(i===hit){bar(x0,y,m-x0-gp/2,h,left?'mark':'',.34);bar(m+gp/2,y,end-m-gp/2,h,left?'':'mark',.34)}else if(i===hit-1||i===n-1&&hit!==n-2&&0)bar(x0,y,end-x0,h,'',.26);else if(chance(.5)&&i!==n-1){const q=mix(x0,x1,R(.55,.72));bar(x0,y,q-x0-gp/2,h,'',.2);bar(q+gp/2,y,end-q-gp/2,h,'',.2)}else bar(x0,y,end-x0,h,'',.2)}},
+Focus(){                                             // a lens that finds the line
+  const cx=third(),cy=450,r=R(275,310),g=180;look(cx,cy);
+  for(let i=-2;i<=2;i++)bar(-60+(i&1?R(0,160):0),cy+i*g,i&1?R(1250,1500):1740,64,'',.22);
+  if(isL())fillp(circ(cx,cy,r+26),LC.m);else fillp(circ(cx,cy,r+30),LC.m);const a=sgn()>0?.78:2.36;line(`M${pt(cx+Math.cos(a)*r*.95,cy+Math.sin(a)*r*.95)}L${pt(cx+Math.cos(a)*(r+330),cy+Math.sin(a)*(r+330))}`,LC.p,70,1);form(circ(cx,cy,r),'d');
+  fillp(box(cx-r*.62,cy-92,r*1.24,78,38.9),onForm());fillp(box(cx-r*.62,cy+18,r*.74,78,38.9),hexmix(LC.f,LC.m,.3))},
+Notes(){                                             // a marked line becomes a note
+  const s=sgn(),X=(x,w=0)=>s>0?x:1600-x-w,hy=R(330,560),cy=hy+(hy>450?-1:1)*R(130,190),cw=R(440,500),ch=R(300,350),cx=1480-cw;look(X(800),450,1000);
+  layer(box(X(120,600),110,600,900,34),.2,'v');
+  for(const y of[hy-150,hy+150])if(y>170&&y<850)bar(X(200,420),y,y>hy?300:420,54,'',.46);
+  wire(`M${pt(X(660),hy)}C${pt(X(850),hy,X(800),cy,X(cx+20),cy)}`);bar(X(200,460),hy,460,74,'mark');
+  form(box(X(cx,cw),cy-ch/2,cw,ch,34),'d');fillp(circ(X(cx),cy,30),LC.p)},
+Bookmark(){                                          // ribbons left in a long book
+  const n=5,w=R(180,210),gp=R(26,40),x0=800-(n*w+(n-1)*gp)/2,hit=RI(1,3),fo=pick([0,1,2,3,4].filter(i=>i!==hit)),ts=shuffle([.2,.3,.42,.26,.36]);look(x0+(hit+.5)*(w+gp),400,950);
+  for(let i=0;i<n;i++){const dd=tail(x0+i*(w+gp),-20,w,i===hit?R(740,790):R(330,600));i===hit?mark(dd,'v'):i===fo?form(dd,'v'):layer(dd,ts[i],'u')}},
+Ribbon(){                                            // one bookmark, one closed book
+  const s=sgn(),w=R(760,860),h=R(560,610),x=800-w/2,y=450-h/2-20,rw=R(120,150),sp=R(90,115),rx=s>0?x+w-rw-R(90,140):x+R(90,140)+(s<0?sp*0:0);look(800,400,900);
+  layer(box(x+26,y+38,w,h,30),.2,'v');form(box(x,y,w,h,30),'d');
+  const bx=s>0?x:x+w-sp;fillp(s>0?`M${pt(x+30,y)}h${f1(sp-30)}v${f1(h)}h${f1(30-sp)}a30 30 0 0 1 -30 -30v${f1(60-h)}a30 30 0 0 1 30 -30Z`:`M${pt(bx,y)}h${f1(sp-30)}a30 30 0 0 1 30 30v${f1(h-60)}a30 30 0 0 1 -30 30h${f1(30-sp)}Z`,hexmix(LC.f,LC.m,.32));
+  mark(tail(rx,y,rw,h*R(.62,1.12)),'v')},
+Quote(){                                             // the part worth quoting
+  const r=R(170,190),cx=800,cy=R(545,565),sw=chance(.5),gp=r*2.5;look(cx,cy-110,800);
+  const gl=(x,y)=>`M${pt(x-r,y)}C${pt(x-r*1.02,y-r*1.15,x-r*.35,y-r*2.05,x+r*.86,y-r*2.28)}L${pt(x+r*1.02,y-r*1.82)}C${pt(x+r*.4,y-r*1.62,x+r*.08,y-r*1.3,x+r*.06,y-r*.99)}A${pt(r,r)} 0 1 1 ${pt(x-r,y)}Z`;
+  for(const s of[-1,1])(s>0)===sw?mark(gl(cx+s*gp/2,cy),'v'):form(gl(cx+s*gp/2,cy),'v')},
+Index(){                                             // cards filed by thought
+  const n=4,w=R(980,1080),x=800-w/2,st=R(118,130),y0=R(150,175),tw=w/n,ord=chance(.5)?[0,1,2,3]:[3,2,1,0],hit=RI(0,2);look(800,440);
+  for(let i=0;i<n;i++){const y=y0+i*st,tx=x+ord[i]*tw,q=22,l=ord[i]===0,e=ord[i]===n-1,t=74;
+    const dd=`M${pt(x,940)}V${f1(l?y+q:y+t+q)}${l?'':`a${q} ${q} 0 0 1 ${q} ${-q}H${f1(tx-q)}a${q} ${q} 0 0 0 ${q} ${-q}V${f1(y+q)}`}a${q} ${q} 0 0 1 ${q} ${-q}H${f1(tx+tw-q)}a${q} ${q} 0 0 1 ${q} ${q}${e?'':`V${f1(y+t-q)}a${q} ${q} 0 0 0 ${q} ${q}H${f1(x+w-q)}a${q} ${q} 0 0 1 ${q} ${q}`}V940Z`;
+    i===hit?mark(dd,'v'):i===n-1?form(dd,'v'):layer(dd,.18+i*.13,'v')}},
+Lamp(){                                              // light falling on an open page
+  const cx=third(),ty=R(235,260),r=R(170,195),w=R(350,385),by=R(640,660),fl=by+w*.46;look(cx,by-120,820);
+  layer(`M${pt(cx-r*.96,ty)}H${f1(cx+r*.96)}L${pt(cx+w*1.35,fl)}H${f1(cx-w*1.35)}Z`,.2);
+  layer(box(-20,fl,1640,300),.32);bookAt(cx,by,w,sgn());
+  line(`M${pt(cx,-10)}V${f1(ty-r+4)}`,isL()?tone(.7):tone(.45),isL()?HW:MW);mark(`M${pt(cx-r,ty)}A${pt(r,r)} 0 0 1 ${pt(cx+r,ty)}Z`,'v')},
+Signal(){                                            // a book sending out an idea
+  const cx=800,by=R(670,700),w=R(450,490),r0=R(260,285),st=R(135,155),hit=RI(0,1);look(cx,by-60,950);
+  for(let i=3;i>=0;i--){const r=r0+i*st,dd=circ(cx,by,r);i===hit?mark(dd,'v'):layer(dd,[.52,.36,.23,.12][i],'v')}
+  bookAt(cx,by,w,sgn())},
+
+/* ───── ideas ───── */
+Sources(){                                           // many books in, one idea out
+  const s=sgn(),X=x=>s>0?x:1600-x,cx=R(960,1040),cy=450,n=4,r=R(150,175),hit=RI(0,n-1),h=R(104,120),g=(900-n*h)/(n+1);look(X(cx),cy,1000);
+  for(let i=0;i<n;i++){const y=g+i*(h+g),a=cy-r*.86+i*r*1.72/n,b=a+r*1.72/n,dd=`M${pt(X(-20),y)}H${f1(X(260))}C${pt(X(620),y,X(560),a,X(cx),a)}V${f1(b)}C${pt(X(560),b,X(620),y+h,X(260),y+h)}H${f1(X(-20))}Z`;i===hit?mark(dd,s>0?'h':'r'):layer(dd,[.24,.4,.32,.48][i],s>0?'r':'h')}
+  wire(`M${pt(X(cx),cy)}H${X(1640)}`,isL()?MW:44);form(circ(X(cx),cy,r),'d')},
+Stack(){                                             // pages layered into a project
+  const n=4,cx=800,w=R(470,510),h=w*.46,g=R(96,108),cy=430+(n-1)*g/2,hit=RI(1,2),sl=sgn()*R(110,150),rr=.1;look(cx,400);
+  const rh=(x,y)=>{const P=[[0,-h],[w,0],[0,h],[-w,0]].map(p=>[x+p[0],y+p[1]]);return P.map((p,i)=>{const a=P[(i+3)%4],b=P[(i+1)%4];return(i?'L':'M')+pt(mix(p[0],a[0],rr),mix(p[1],a[1],rr))+'Q'+pt(...p,mix(p[0],b[0],rr),mix(p[1],b[1],rr))}).join('')+'Z'};
+  for(let i=0;i<n;i++){const me=i===hit,dd=rh(cx+(me?sl:0),cy-i*g+(me?Math.abs(sl)*.4:0));me?mark(dd,'h'):i===n-1?form(dd,'h'):layer(dd,.2+i*.14,'h')}},
+Thread(){                                            // a ribbon turning over itself
+  const n=4,wd=R(230,270),tw=R(1.2,1.7),ph=R(0,TAU),A=R(60,110),q=R(0,TAU),hit=RI(0,n-1),fo=(hit+RI(1,n-1))%n;look(800,450,950);
+  const a=x=>x/1600*Math.PI*tw*1.3+ph,Y=(x,i)=>{const k=i/n*2-1;return 450+Math.sin(x/1600*Math.PI*1.7+q)*A+wd*Math.cos(a(x))*k+Math.sin(a(x))*wd*.55*(1-k*k)},P=i=>sample(20,t=>[-20+t*1640,Y(-20+t*1640,i)]);
+  for(let i=0;i<n;i++){const dd=between(P(i),P(i+1));i===hit?mark(dd,'h'):i===fo?form(dd,'h'):layer(dd,.2+i*.11,i&1?'h':'r')}},
+Pulse(){                                             // a voice, speaking
+  const cx=third(),A=R(330,370),f=R(1.5,2.1),ph=R(-.5,.5),sg=R(300,370),s=sgn();look(cx,450);
+  const P=k=>sample(34,t=>{const x=-20+t*1640;return[x,450+s*A*k*Math.exp(-(((x-cx)/sg)**2)/1.6)*Math.cos((x-cx)/1600*TAU*f+ph+k*.35)]});
+  layer(between(P(-1),P(1)),.2,'h');layer(between(P(-.66),P(.66)),.38,'r');form(between(P(-.33),P(.33)),'h');wire(curve(P(.82)),isL()?MW:20)},
+Current(){                                           // a current parting around a thought
+  const cx=third(),cy=450,r=R(165,200),g=R(150,170),hs=sgn(),A=R(10,30),ph=R(0,TAU);look(cx,cy);
+  const P=i=>sample(16,t=>{const y=-20+t*940,x0=i*g,v=(y-cy)/r,d=Math.sqrt(x0*x0+r*r*1.5*Math.exp(-v*v/2.4));return[cx+Math.sign(i)*d+Math.sin(y/900*TAU+ph)*A*Math.min(1,Math.abs(y-cy)/400)**2,y]});
+  for(const s of[-1,1])for(let k=1;k<10;k++){const w=.5,a=P(s*(k-w)),b=P(s*(k+w));if(s*(a[0][0]-cx)>1700)break;const dd=between(a,b);s===hs&&k===1?mark(dd,s>0?'h':'r'):layer(dd,Math.max(.04,.46-k*.085),s>0?'h':'r')}
+  form(circ(cx,cy,r),'d')},
+Terrain(){                                           // four ridges, one worth climbing
+  const n=4,hit=RI(1,2),cs=shuffle([R(260,420),R(640,800),R(960,1100),R(1240,1380)]);look(cs[hit],420);
+  for(let i=0;i<n;i++){const w=R(210,300)*(i===n-1?1.6:1),A=R(220,290),c2=cs[(i+2)%4],B=A*R(.2,.45),base=440+i*135,p=sample(26,u=>{const x=-20+u*1640;return[x,base-A*Math.exp(-(((x-cs[i])/w)**2)/2)-B*Math.exp(-(((x-c2)/(w*.9))**2)/2)]}),dd=curve(p)+'V920H-20Z';i===hit?mark(dd,'v'):layer(dd,.16+i*.12,'v')}
+  const x=cs[hit];form(circ(clamp(1600-x,220,1380),190,R(70,95)),'d')},
+Fold(){                                              // a page creased into panels
+  const n=4,cw=1600/n,s=sgn(),A=R(90,140),pan=RI(1,2),y0=R(400,500),h=isL()?60:R(110,140);look(800,450,1000);const Y=i=>(i%2?1:-1)*s*A/2;
+  for(let p=0;p<n;p++){const dd=box(p*cw,-20,cw,940);p===pan?form(dd,p&1?'h':'r'):layer(dd,p&1?.34:.12,p&1?'r':'h')}
+  mark(Array.from({length:n+1},(_,i)=>(i?'L':'M')+pt(i*cw,y0+Y(i)-h/2)).join('')+Array.from({length:n+1},(_,i)=>'L'+pt((n-i)*cw,y0+Y(n-i)+h/2)).join('')+'Z','h')},
+Arch(){                                              // a doorway with depth
+  const n=4,cx=third(),w=R(140,165),st=R(125,145),sx=sgn()*R(0,38),sp=R(500,540),k=RI(1,2);look(cx,sp+60,850);
+  const A=(x,r)=>`M${pt(x-r,920)}V${f1(sp)}A${pt(r,r)} 0 0 1 ${pt(x+r,sp)}V920Z`;
+  for(let i=n;i>0;i--)i===k?mark(A(cx+sx*i,w+st*i),'v'):layer(A(cx+sx*i,w+st*i),.56-i*.115,'v');form(A(cx,w),'v')},
+Overlap(){                                           // two readings, and what they share
+  const r=R(325,355),d=r*R(.5,.62),cx=800,cy=450,h=Math.sqrt(r*r-d*d);look(cx,cy,820);const m1=chance(.5);
+  layer(circ(cx-d,cy,r),.22,'h');m1?mark(circ(cx+d,cy,r),'r'):layer(circ(cx+d,cy,r),.42,'r');
+  if(isL()&&!m1)line(circ(cx-d,cy,r),tone(.57),HW);
+  const lens=`M${pt(cx,cy-h)}A${pt(r,r)} 0 0 1 ${pt(cx,cy+h)}A${pt(r,r)} 0 0 1 ${pt(cx,cy-h)}Z`;form(lens,'v');if(!m1)fillp(circ(cx,cy,44),onForm())},
+Modules(){                                           // page blocks finding their place
+  const c=300,x0=50,q=shuffle(Array.from({length:15},(_,i)=>[i%5,Math.floor(i/5)]));look(800,450,1000);
+  const Q=(x,y,k)=>{const[a,b,u,v]=[[x,y,1,1],[x+c,y,-1,1],[x+c,y+c,-1,-1],[x,y+c,1,-1]][k];return`M${a} ${b}h${u*c}A${c} ${c} 0 0 ${u*v>0?1:0} ${a} ${b+v*c}Z`};
+  q.slice(0,9).forEach(([i,j],z)=>{const x=x0+i*c,y=j*c,k=RI(0,3);z===0?mark(Q(x,y,k),'d'):z<3?form(Q(x,y,k),'d'):z===3?form(circ(x+c/2,y+c/2,c/2),'d'):z<6?layer(Q(x,y,k),.42,'d'):z<8?layer(box(x,y,c,c),.2,'d'):layer(tail(x+75,y,150,c),.34,'v')})},
+
+/* ───── sky ───── */
+Horizon(){                                           // a form held between lines
+  const cx=third(),cy=R(400,440),r=R(250,285),hy=cy+r*R(.2,.45);look(cx,cy);form(circ(cx,cy,r),'v');
+  layer(box(-20,hy+184,1640,600),.12);layer(box(-20,hy+30,1640,160),.3);mark(box(-20,hy,1640,56),'h')},
+Moon(){
+  const cx=third(),cy=450,r=R(310,340),s=sgn(),ir=r*R(.8,.9),d=r*R(.42,.58),D=Math.hypot(d,r*.1),a=Math.atan2(-r*.1,s*d),q=(r*r-ir*ir+D*D)/(2*D),b=Math.acos(q/r),p1=[cx+Math.cos(a-b)*r,cy+Math.sin(a-b)*r],p2=[cx+Math.cos(a+b)*r,cy+Math.sin(a+b)*r];look(cx,cy);
+  layer(circ(cx,cy,r),.2,s>0?'h':'r');form(`M${pt(...p1)}A${pt(r,r)} 0 1 0 ${pt(...p2)}A${pt(ir,ir)} 0 ${q>D?0:1} 1 ${pt(...p1)}Z`,'d');mark(circ(cx+s*r*.42,cy-r*.08,r*.2),'d')},
+Orbit(){
+  const cx=800,cy=450,rot=sgn()*R(14,28),fl=R(.4,.5),r0=R(165,190),a=rot*Math.PI/180,rs=[660,440];look(cx,cy);
+  const E=r=>`M${pt(cx-r*Math.cos(a),cy-r*Math.sin(a))}A${pt(r,r*fl)} ${f1(rot)} 1 1 ${pt(cx+r*Math.cos(a),cy+r*Math.sin(a))}A${pt(r,r*fl)} ${f1(rot)} 1 1 ${pt(cx-r*Math.cos(a),cy-r*Math.sin(a))}Z`;
+  layer(E(rs[0]),.16,'h');layer(E(rs[1]),.34,'r');form(circ(cx,cy,r0),'d');const t=pick([.5,2.4,3.6,5.6])+R(-.2,.2),r=550,u=Math.cos(t)*r,v=Math.sin(t)*r*fl;mark(circ(cx+u*Math.cos(a)-v*Math.sin(a),cy+u*Math.sin(a)+v*Math.cos(a),62),'d')},
+Echo(){                                              // one thought, spreading
+  const a=R(0,TAU),dx=Math.cos(a),dy=Math.sin(a)*.5,cx=800+dx*R(120,260),cy=450+dy*140,r0=R(130,155),st=R(130,150),sh=R(34,56),hit=RI(1,2);look(cx,cy,950);
+  for(let i=6;i>0;i--){const dd=circ(cx-dx*sh*i,cy-dy*sh*i,r0+st*i);i===hit?mark(dd,'d'):layer(dd,Math.max(.05,.56-i*.1),'d')}form(circ(cx,cy,r0),'d')}
+};
+const GROUPS={Reading:['Spread','Pages','Turn','Corner','Shelf','Pile','Passage','Focus','Notes','Bookmark','Ribbon','Quote','Index','Lamp','Signal'],
+ Ideas:['Sources','Stack','Thread','Pulse','Current','Terrain','Fold','Arch','Overlap','Modules'],
+ Sky:['Horizon','Moon','Orbit','Echo']};
+const CHANCE={Reading:.4,Ideas:.45,Sky:.15};        // what Randomize reaches for when nothing is picked
+function lineSVG(s,w=1600,h=900){
+  const t=LT[s.color],c=t[(s.seed>>>3)%t.length].split(' ').map(n=>K[n]);LC={m:K[s.color],l:c[0],f:c[1],p:c[2]};
+  rnd=mulberry(s.seed);art=[];VEC[s.mode]();
+  return`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 900" width="${w}" height="${h}" fill="none"><path fill="${LC.m}" d="M0 0h1600v900H0z"/>${art.join('')}</svg>`}
+
+return{modes:Object.keys(VEC),svg:lineSVG,groups:GROUPS,chance:CHANCE}})();
+
+/* ═════════ COLLAGE: cut paper and crayon, painted with the brush engine ═════════ */
+const COLLAGE=(()=>{
+const cut={soft:1,rough:.5,wob:3},sgn=()=>pick([-1,1]);
+const path=(c,p)=>{c.beginPath();p.forEach(q=>c.lineTo(...q));c.closePath();c.fill()};
+const spin=(p,x,y,a,s=1)=>p.map(([u,v])=>[x+(u*Math.cos(a)-v*Math.sin(a))*s,y+(u*Math.sin(a)+v*Math.cos(a))*s]);
+const SH={tri:r=>[[-r*.95,r*.8],[R(-.2,.2)*r,-r],[r,r*.62]],poly:r=>[[-r,-r*.25],[-r*.35,-r*.95],[r*.85,-r*.9],[r,r*.35],[r*.5,r*.95],[-r*.3,r*.9]],rect:r=>[[-r*.62,-r],[r*.6,-r*.97],[r*.66,r],[-r*.58,r*.98]],trap:r=>[[-r*1.1,r*.7],[-r*.25,-r*.72],[r*.95,-r*.78],[r,r*.72]],slab:r=>[[-r*1.15,-r*.5],[r*1.1,-r*.56],[r*1.15,r*.5],[-r*1.08,r*.56]],half:r=>Array.from({length:25},(_,i)=>[Math.cos(Math.PI+i/24*Math.PI)*r,Math.sin(Math.PI+i/24*Math.PI)*r+r*.45]),disc:r=>Array.from({length:40},(_,i)=>[Math.cos(i/40*TAU)*r*.86,Math.sin(i/40*TAU)*r*.86]),strip:r=>[[-r*1.5,-r*.22],[r*1.5,-r*.25],[r*1.48,r*.22],[-r*1.52,r*.24]]};
+const bounds=p=>[Math.min(...p.map(q=>q[0])),Math.min(...p.map(q=>q[1])),Math.max(...p.map(q=>q[0])),Math.max(...p.map(q=>q[1]))];
+// crayon marks inside a cut shape
+const MARK={
+ zig(b,c,M,a){const[x0,y0,x1,y1]=b,n=RI(5,7),P=[];for(let i=0;i<=n;i++){const t=i/n;P.push([i&1?x1+10:x0-10,mix(y0-20,y1+20,t)+(i&1?-40:40)])}for(let i=0;i<n;i++)brush([P[i],[(P[i][0]+P[i+1][0])/2,(P[i][1]+P[i+1][1])/2-14],P[i+1]],R(28,42),c,{dry:.32,clip:M})},
+ hatch(b,c,M){const[x0,y0,x1,y1]=b,n=RI(6,8);for(let i=0;i<n;i++){const y=mix(y0,y1,(i+.5)/n),k=R(-60,60);brush([[x0-10,y+k],[(x0+x1)/2,y+R(-14,14)],[x1+10,y-k]],R(13,20),c,{dry:.35,clip:M})}},
+ loops(b,c,M){const[x0,y0,x1,y1]=b,w=x1-x0,h=y1-y0,wide=w>h,n=RI(4,5);const P=[];for(let i=0;i<=n*12;i++){const t=i/(n*12),a=t*n*TAU,r=Math.min(w,h)*.27;P.push(wide?[mix(x0+r,x1-r,t)+Math.cos(a)*r,(y0+y1)/2+Math.sin(a)*r*1.1]:[(x0+x1)/2+Math.cos(a)*r*1.1,mix(y0+r,y1-r,t)+Math.sin(a)*r])}brush(P,R(14,20),c,{dry:.35,clip:M,fray:.02})},
+ wave(b,c,M){const[x0,y0,x1,y1]=b,n=RI(4,5);for(let i=0;i<n;i++){const y=mix(y0,y1,(i+.5)/n),q=R(0,TAU);brush(Array.from({length:9},(_,k)=>[mix(x0-10,x1+10,k/8),y+Math.sin(k*1.7+q)*(y1-y0)/n*.3]),R(15,24),c,{dry:.35,clip:M})}},
+ dots(b,c,M){const[x0,y0,x1,y1]=b;stamp(k=>{for(let y=y0+34;y<y1;y+=72)for(let x=x0+34+((y-y0)/72&1)*36;x<x1;x+=72){k.beginPath();k.arc(x+R(-5,5),y+R(-5,5),R(13,18),0,TAU);k.fill()}},c,{soft:1,rough:.8,wob:4,clip:M})},
+ rows(b,c,M){const[x0,y0,x1,y1]=b,n=RI(4,5),w=x1-x0;for(let i=0;i<n;i++){const y=mix(y0,y1,(i+.8)/(n+.6));brush([[x0+w*.16,y+R(-6,6)],[x0+w*.45,y+R(-8,8)],[x0+w*(i===n-1?.5:R(.76,.86)),y+R(-6,6)]],R(17,23),c,{dry:.3,clip:M,fray:.03})}}};
+function piece(kind,x,y,r,a,col,mk){const P=spin(SH[kind](r),x,y,a),M=stamp(c=>path(c,P),col,{...cut,mask:true});if(mk)MARK[mk](bounds(P),seen(col,[d,l,a1(),b,p,w,m],.16),M,a);return P}
+const a1=()=>a;
+// one long free gesture with curls
+function curl(x,y,len,ang,r,col,bw,turns){const P=[],n=90,s=sgn(),q=R(0,TAU);for(let i=0;i<=n;i++){const t=i/n,u=t*turns*TAU+q,env=.35+.65*Math.sin(Math.PI*t);P.push([x+Math.cos(ang)*len*(t-.5)+Math.cos(u)*r*env,y+Math.sin(ang)*len*(t-.5)+Math.sin(u*s)*r*env])}brush(P,bw,col,{dry:.34,fray:.02})}
+const ground=()=>{fillBg(m);return m};
+const cols=g=>{let q=shuffle([d,l,a,b,p,w].filter(c=>gap(c,g)>.07));while(q.length<7)q=q.concat(shuffle(q));return q};
+const V={
+Scatter(){const g=ground(),c=cols(g),slot=shuffle([[270,250],[640,270],[1010,240],[1350,290],[300,660],[690,670],[1060,650],[1390,670]]),k=shuffle(['tri','poly','rect','trap','disc','half','slab']),mk=shuffle(['zig','hatch','loops',null,'dots',null,'wave']);
+  const n=RI(5,6);for(let i=0;i<n;i++){const[x,y]=slot[i];piece(k[i],x+R(-30,30),y+R(-25,25),R(165,215),R(-.35,.35),c[i],mk[i])}
+  piece('strip',...slot[n],R(120,150),R(-.9,.9),c[n%c.length],pick(['loops',null]));const e=slot[n+1]??[800,450];piece('disc',e[0],e[1],R(55,80),0,best(g,[d,l,p]));
+  for(let i=0;i<2;i++){const[x,y]=slot[i*2];curl(x+R(60,180),y+R(60,160),R(420,620),R(-.7,.7)+i*1.3,R(70,105),seen(g,[d,p,a,b,l],.15),R(13,19),RI(3,4))}},
+Giants(){const g=ground(),c=cols(g),s=sgn(),X=x=>s>0?x:1600-x,k=shuffle(['poly','trap','rect','half','tri']),mk=shuffle(['zig','hatch','wave','loops']);
+  piece(k[0],X(430),460,R(340,380),R(-.25,.25),c[0],mk[0]);piece(k[1],X(1080),R(380,520),R(300,340),R(-.3,.3),c[1],mk[1]);piece('disc',X(R(1370,1430)),pick([190,720]),R(100,130),0,c[2]);
+  curl(800,450,R(900,1150),R(-.3,.3),R(130,170),seen(g,[p,d,l],.18),R(22,28),3)},
+Patches(){const g=ground(),c=cols(g),mk=shuffle(['zig','hatch','loops','dots','wave','rows','zig','hatch']);const W4=360,H4=390;let i=0,last=-1;
+  for(let y=0;y<2;y++)for(let x=0;x<4;x++){const cx=800+(x-1.5)*(W4+16),cy=450+(y-.5)*(H4+18),q=seen(g,[d,l,a,b,p,w].filter(z=>z!==last),.07);last=q;const P=spin([[-W4/2,-H4/2],[W4/2,-H4/2+R(-10,10)],[W4/2+R(-8,8),H4/2],[-W4/2,H4/2+R(-10,10)]],cx,cy,R(-.03,.03)),M=stamp(k=>path(k,P),q,{...cut,mask:true});const z=mk[i++];if(chance(.82))MARK[z](bounds(P),seen(q,[d,l,a,b,p,w,m],.16),M)}},
+Totem(){const g=ground(),c=cols(g),ks=shuffle(['half','disc','tri','trap','rect','poly']);const n=5,mk=shuffle(['zig','hatch',null,'dots','loops']);
+  for(let i=0;i<n;i++)piece(ks[i],210+i*295,450+R(-70,70),R(165,200),R(-.16,.16),c[i],mk[i]);
+  curl(800,450+sgn()*R(60,160),1500,R(-.08,.08),R(80,110),seen(g,[d,p,l],.18),R(16,22),RI(4,5))},
+Leaves(){const g=ground(),c=cols(g),y=450,h=R(300,330),w=R(560,620),q=best(g,[w_(),l,d]),q2=seen(q,[a,b,p,l].filter(z=>gap(z,g)>.07),.08),sl=R(50,80);
+  const L=[[800,y-h+sl],[800-w,y-h],[800-w+20,y+h-sl],[800,y+h]],Q=[[800,y-h+sl],[800+w,y-h],[800+w-20,y+h-sl],[800,y+h]];
+  const M1=stamp(k=>path(k,L),q,{...cut,mask:true}),M2=stamp(k=>path(k,Q),q2,{...cut,mask:true}),B=P=>{const b=bounds(P);return[b[0]+30,b[1]+60,b[2]-30,b[3]-70]};
+  MARK.rows(B(L),seen(q,[d,m,p],.2),M1);MARK[pick(['zig','loops','wave'])](B(Q),seen(q2,[d,p,l,w],.2),M2);
+  piece(pick(['disc','tri']),800+sgn()*R(330,480),pick([200,700]),R(90,120),R(-.3,.3),p);curl(800,R(380,520),R(900,1100),R(-.35,.35),R(100,130),seen(q,[p,d,a],.2),R(16,22),3)}
+};
+function w_(){return w}
+return{modes:Object.keys(V),draw:n=>V[n]()}
+})();
+
+/* ═════════ PAPERCUT: bold organic silhouettes, flat ink ═════════ */
+const PAPERCUT=(()=>{
+const cut={soft:2,rough:.4,wob:5},sgn=()=>pick([-1,1]);let I,Lt,Ht,S=1;           // ink, light, hot, mirror
+const X=x=>S>0?x:1600-x;
+const lite=()=>{const q=best(m,[w,l]);return gap(q,m)>.12?q:seen(m,[a,p,b].filter(c=>c!==I),.12)};
+const limb=(c,p,w0,w1)=>{const q=spline(p,6);for(let i=1;i<q.length;i++){c.lineWidth=mix(w0,w1,i/q.length);c.beginPath();c.moveTo(...q[i-1]);c.lineTo(...q[i]);c.stroke()}};
+const leaf=(c,x,y,len,wd,a)=>{const u=Math.cos(a),v=Math.sin(a),P=(t,o)=>[x+u*len*t-v*o,y+v*len*t+u*o];c.beginPath();c.moveTo(x,y);c.quadraticCurveTo(...P(.45,wd),...P(1,0));c.quadraticCurveTo(...P(.45,-wd),x,y);c.fill()};
+const blob=(c,x,y,rx,ry,k=.1)=>{const n=9,q=R(0,TAU),r=Array.from({length:n},()=>R(1-k,1+k)),P=r.map((v,i)=>[x+Math.cos(q+i/n*TAU)*rx*v,y+Math.sin(q+i/n*TAU)*ry*v]);c.beginPath();for(let i=0;i<n;i++){const a=P[i],b=P[(i+1)%n],e=[(a[0]+b[0])/2,(a[1]+b[1])/2];i?0:c.moveTo((P[n-1][0]+a[0])/2,(P[n-1][1]+a[1])/2);c.quadraticCurveTo(a[0],a[1],...e)}c.closePath();c.fill()};
+const disc=(x,y,r,col)=>stamp(c=>{c.beginPath();c.arc(x,y,r,0,TAU);c.fill()},col,cut);
+const other2=(...no)=>{const q=[a,b,l,w,p,d].filter(c=>!no.includes(c)&&no.every(n=>gap(c,n)>.09));return q.length?pick(q):best(no[0],[l,d,w])};
+const V={
+Branch(){                                            // a budding branch in falling snow
+  const bg=other2(m,I);if(chance(.6))disc(X(R(1080,1300)),R(220,330),R(190,260),chance(.5)?Ht:bg);
+  const sn=lite(),P=[[-60,R(700,800)],[260,R(600,660)],[560,R(500,560)],[860,R(330,420)],[1180,R(250,320)],[1480,R(90,160)]],ends=[],tw=[];
+  const q=spline(P,8);for(let i=0;i<5;i++){const j=Math.floor(q.length*(.2+i*.16)),[x,y]=q[j],s=i&1?1:-1,L=R(230,360),an=s>0?R(.15,.6):R(-1.7,-1.1),e=[x+Math.cos(an)*L,y+Math.sin(an)*L];tw.push([[x,y],[x+Math.cos(an-.25*s)*L*.5,y+Math.sin(an-.25*s)*L*.5],e]);ends.push([...e,an]);const an2=an+s*R(.95,1.2),k=tw[tw.length-1][1],e2=[k[0]+Math.cos(an2)*L*.5,k[1]+Math.sin(an2)*L*.5];tw.push([k,[(k[0]+e2[0])/2+10,(k[1]+e2[1])/2],e2]);ends.push([...e2,an2])}
+  const f=p=>p.map(v=>[X(v[0]),v[1]]);stamp(c=>{limb(c,f(P),78,22);tw.forEach((t,i)=>limb(c,f(t),i&1?16:26,i&1?9:11))},I,cut);
+  if(gap(sn,I)>.2)stamp(c=>{const z=spline(f(P),8);for(let k=0;k<5;k++){const i0=Math.floor(z.length*(k*.19+.03)),i1=Math.floor(i0+z.length*.11);c.lineWidth=mix(24,10,k/5);c.beginPath();for(let i=i0;i<i1;i++)c.lineTo(z[i][0],z[i][1]-mix(26,8,k/5));c.stroke()}},sn,cut);
+  stamp(c=>ends.forEach(([x,y,an])=>{blob(c,X(x),y,R(34,46),R(34,46),.08)}),Ht,cut);
+  if(chance(.65))stamp(c=>{for(let i=0;i<46;i++){c.beginPath();c.arc(R(0,W),R(0,H),R(8,19),0,TAU);c.fill()}},sn,{...cut,clip:(()=>{const M=new Uint8Array(N);for(let i=0;i<N;i++)M[i]=buf[i]===m||buf[i]===bg?1:0;return M})()})},
+Sun(){                                               // pages taking off like birds
+  const r=R(400,480),cx=X(R(1180,1330)),cy=R(360,560);disc(cx,cy,r,Ht);const gl=other2(m,Ht);
+  if(chance(.6))stamp(c=>{c.beginPath();c.moveTo(-20,H+20);c.lineTo(-20,X(0)?R(700,760):R(760,820));c.bezierCurveTo(400,R(600,700),900,R(820,880),W+20,R(720,800));c.lineTo(W+20,H+20);c.fill()},I,cut);
+  const B=[[X(R(380,480)),R(300,400),R(200,240)],[X(R(760,860)),R(170,240),R(120,145)],[X(R(690,780)),R(500,580),R(80,100)]].slice(0,RI(2,3));
+  for(const[x,y,s]of B){const an=R(-.35,.2)*S,wg=k=>c=>{c.translate(x,y);c.rotate(an);c.scale(k*s,s);c.beginPath();c.moveTo(0,0);c.bezierCurveTo(.2,-.55,.62,-.72,1.1,-.62);c.lineTo(1.02,-.16);c.bezierCurveTo(.62,-.24,.25,-.08,0,.42);c.fill()};stamp(wg(-1),I,cut);stamp(wg(1),best(I,[w,l,gl]),cut)}},
+Blossom(){                                           // a flower, too close
+  const cx=X(R(640,760)),cy=R(430,520),n=5,q=R(0,TAU),pq=[l,w,a,p,b].filter(c=>gap(c,I)>.2),pc=seen(m,pq.length?pq:[a,p],.12),pin2=other2(pc,m);
+  stamp(c=>limb(c,[[cx,cy],[cx+S*R(120,200),cy+230],[cx+S*R(60,320),H+60]],64,78),I,cut);stamp(c=>{leaf(c,cx+S*190,H-110,R(420,520),R(120,150),S>0?-.45:Math.PI+.45)},other2(m,pc),cut);
+  for(let k=0;k<n;k++){const an=q+k/n*TAU;stamp(c=>{c.translate(cx,cy);c.rotate(an);blob(c,250,0,R(235,265),R(165,195),.09)},k%2&&n>4?pc:pc,cut);stamp(c=>{c.translate(cx,cy);c.rotate(an);c.lineWidth=11;c.beginPath();c.moveTo(120,R(-12,12));c.quadraticCurveTo(250,R(-30,30),R(330,390),R(-20,20));c.stroke()},pin2,cut)}
+  const st=RI(11,14),a0=R(-2.6,-2),E=[];stamp(c=>{for(let i=0;i<st;i++){const an=a0+i/(st-1)*R(2.8,3.2),L=R(330,430),e=[cx+Math.cos(an)*L,cy+Math.sin(an)*L*.92];c.lineWidth=13;c.beginPath();c.moveTo(cx,cy);c.quadraticCurveTo(cx+Math.cos(an-.35)*L*.6,cy+Math.sin(an-.35)*L*.6,...e);c.stroke();E.push(e)}blob(c,cx,cy,62,58,.08);E.forEach(e=>{c.beginPath();c.arc(...e,31,0,TAU);c.fill()})},I,cut);
+  stamp(c=>E.forEach(e=>{c.beginPath();c.arc(...e,18,0,TAU);c.fill()}),best(I,[p,l,w]),cut)},
+Bridge(){                                            // an arch over slow water
+  const wy=R(590,640),wc=other2(m,I);if(chance(.8))disc(X(R(1050,1300)),R(230,300),R(130,180),Ht);
+  stamp(c=>{c.fillRect(-20,wy,W+40,H)},wc,cut);const gl=best(wc,[w,l]);stamp(c=>{for(let i=0;i<6;i++)blob(c,R(0,W),wy+50+i*42,R(120,300),R(11,19),.12)},gl,cut);stamp(c=>{for(let i=0;i<3;i++)blob(c,X(R(100,1500)),wy+R(60,250),R(90,200),R(22,36),.14)},I,cut);
+  const top=R(250,310),Y=x=>top+((x-800)/900)**2*430;stamp(c=>{c.lineWidth=74;c.beginPath();for(let x=-60;x<=1660;x+=20)c.lineTo(x,Y(x)+150);c.stroke();c.lineWidth=24;c.beginPath();for(let x=-60;x<=1660;x+=20)c.lineTo(x,Y(x));c.stroke();for(let i=0;i<9;i++){const x=40+i*190;c.lineWidth=26;c.beginPath();c.moveTo(x,Y(x)-34);c.lineTo(x,Y(x)+150);c.stroke()}for(const x of[430,1170]){c.lineWidth=58;c.beginPath();c.moveTo(x,Y(x)+150);c.lineTo(x,wy+70);c.stroke()}},I,cut);
+  stamp(c=>{const x=X(150);limb(c,[[x,H+30],[x+S*30,H-220],[x+S*150,H-430]],30,12)},Ht===wc?I:I,cut);stamp(c=>{const x=X(150);for(let i=0;i<7;i++)leaf(c,x+S*(30+i*19),H-200-i*38,R(120,170),R(26,36),S>0?(i&1?-.2:-2.2):(i&1?-2.94:-.94))},I,cut)},
+Tide(){                                              // lines of current, carrying light
+  const sw=R(90,160),q=R(0,TAU),n=6,c0=lite(),F=(i,y)=>110+i*275+Math.sin(y/900*4.2+q+i*.5)*sw,o=other2(m,c0);
+  stamp(c=>{const y=R(300,520),x=X(R(650,850));c.translate(x,y);c.rotate(R(-.6,.6));leaf(c,-430,0,860,R(230,270),0)},o,cut);
+  stamp(c=>{c.lineWidth=13;for(let i=-1;i<n+1;i++){c.beginPath();for(let y=-20;y<=920;y+=20)c.lineTo(F(i,y),y);c.stroke()}},c0,cut);
+  const bs=[];for(let t=0;t<60&&bs.length<8;t++){const i=RI(-1,n),y=R(60,840),r=pick([R(38,55),R(62,84),R(90,118)]),x=F(i,y);if(bs.every(b=>Math.hypot(b[0]-x,b[1]-y)>b[2]+r+25))bs.push([x,y,r])}
+  stamp(c=>bs.forEach(b=>{c.beginPath();c.arc(...b,0,TAU);c.fill()}),c0,cut);disc(...bs[0],Ht);
+  const z=spline([[X(1080),-40],[X(1190),200],[X(980),330],[X(1120),520],[X(1010),700],[X(1130),940]],6);stamp(c=>{for(let i=0;i<z.length-9;i+=13){c.lineWidth=24;c.beginPath();c.moveTo(...z[i]);c.lineTo(...z[i+7]);c.stroke()}},I===c0?Ht:I,cut)},
+Table(){                                             // plates, lacquer, two crossed sticks
+  stamp(c=>blob(c,X(1150),R(90,170),R(520,600),R(290,340),.06),Ht,cut);stamp(c=>blob(c,X(360),R(-20,60),R(380,450),R(270,320),.05),I,cut);stamp(c=>blob(c,X(R(560,680)),R(540,600),R(210,260),R(120,150),.06),lite(),cut);
+  stamp(c=>{const y=R(640,700);limb(c,[[X(-40),y+110],[X(800),y+20],[X(1650),y-130]],24,40);limb(c,[[X(-40),y+10],[X(800),y+60],[X(1650),y+100]],24,40)},I,cut);if(chance(.6))disc(X(R(1240,1380)),R(720,790),R(42,60),Ht)},
+Fronds(){                                            // light through leaves
+  const c0=lite(),o=other2(m,c0);if(chance(.5))disc(X(R(900,1150)),R(330,480),R(210,270),Ht);
+  const fan=(x,y,a0,a1,n,L,wd,col)=>stamp(c=>{for(let i=0;i<n;i++)leaf(c,x,y,L*R(.8,1.1),wd*R(.75,1.2),mix(a0,a1,i/(n-1))+R(-.05,.05))},col,cut);
+  S>0?fan(-40,-40,.1,1.5,8,R(850,980),50,o):fan(W+40,-40,Math.PI-1.5,Math.PI-.1,8,R(850,980),50,o);S>0?fan(W+30,H+30,-Math.PI+.05,-1.62,9,R(950,1100),56,c0):fan(-30,H+30,-1.52,-.05,9,R(950,1100),56,c0);
+  if(chance(.6))fan(X(380),H+60,-2.2,-.95,6,R(420,520),42,I)},
+Stones(){                                            // balance
+  const gy=R(770,810),cx=X(R(560,720)),cs=shuffle([I,Ht,lite(),other2(m,I)]);if(chance(.7))disc(X(R(1180,1330)),R(250,340),R(140,200),cs[3]===Ht?I:Ht);stamp(c=>c.fillRect(-20,gy,W+40,H),other2(m,I,Ht),cut);
+  let y=gy+14,rx=R(330,380);for(let i=0;i<4;i++){const ry=rx*R(.3,.4),x=cx+R(-40,40);stamp(c=>blob(c,x,y-ry,rx,ry,.06),cs[i],cut);y-=ry*1.88;rx*=R(.68,.78)}
+  stamp(c=>{const x=X(1230);for(let i=0;i<7;i++)leaf(c,x+R(-40,40),gy+30,R(260,420),R(16,24),-Math.PI/2+(i-3)*.16+R(-.05,.05))},I,cut)}
+};
+return{modes:Object.keys(V),draw(n){fillBg(m);S=sgn();I=gap(d,m)>.2?d:best(m,[w,l]);Ht=gap(p,m)>.1&&p!==I?p:seen(m,[a,b,l,w].filter(c=>c!==I),.15);V[n]()}}
+})();
+
+/* ═════════ AURA: shapes made of light, drawn pixel by pixel on the GPU (PNG only) ═════════ */
+const AURA=(()=>{
+// what glows for each main color: [deep, main, hot, soft, pale]
+const LIT={
+ navy:['#07083A','#1633E6','#FF4A1C','#F3A4DE','#DDF5E6'],peri:['#16124E','#4A63F2','#FF5A36','#DCA8F8','#E2EBFF'],
+ pine:['#031F1D','#0B8068','#FF6A2A','#F5B2CC','#DDF8D6'],teal:['#052C2C','#1FA89C','#FF5640','#FFC2A6','#DFF8EE'],
+ moss:['#171800','#76920E','#FF7A1E','#F2BEE2','#EFF7C6'],sage:['#18220A','#86AA32','#EE4428','#F8B4A8','#F1F6D2'],
+ ochre:['#38100A','#F2A812','#F03C1A','#F9B4D8','#FFF2C2'],clay:['#3A0610','#F2541F','#3B57FF','#FCAEE2','#FFE8D6'],
+ brown:['#2A0A06','#C0560A','#FF8A22','#9DC2F8','#FCEACC'],wine:['#2C0010','#D40F42','#FF5E1A','#FF9CE0','#FFE4EE'],
+ ink:['#0B0A0C','#5546F5','#FF3C1A','#B79FFF','#ECEBE4'],paper:['#101020','#1C6AFF','#FF5A1C','#F5A2DE','#DDF8D2']};
+const VS='#version 300 es\nin vec2 q;void main(){gl_Position=vec4(q,0.,1.);}';
+const FS=`#version 300 es
+precision highp float;precision highp int;
+uniform vec2 res;uniform int kind,N,aa;uniform vec4 A[24],B[24],E[24],Q[24];uniform vec3 C[96],G[3],Lt;uniform vec4 U;uniform float grain,seed;
+out vec4 o;
+const float PI=3.14159265,TAU=6.2831853;
+float hash(vec2 p){p=fract(p*vec2(123.34,456.21)+seed);p+=dot(p,p+45.32);return fract(p.x*p.y);}
+float vn(vec2 p){vec2 i=floor(p),f=fract(p);f=f*f*f*(f*(f*6.-15.)+10.);return mix(mix(hash(i),hash(i+vec2(1,0)),f.x),mix(hash(i+vec2(0,1)),hash(i+1.),f.x),f.y);}
+float smin(float a,float b,float k){float h=max(k-abs(a-b),0.)/k;return min(a,b)-h*h*h*k/6.;}
+mat2 rot(float a){float c=cos(a),s=sin(a);return mat2(c,-s,s,c);}
+vec3 rgb(vec3 c){float l=c.x+.3963377774*c.y+.2158037573*c.z,m=c.x-.1055613458*c.y-.0638541728*c.z,s=c.x-.0894841775*c.y-1.291485548*c.z;l=l*l*l;m=m*m*m;s=s*s*s;
+  vec3 r=clamp(vec3(4.0767416621*l-3.3077115913*m+.2309699292*s,-1.2684380046*l+2.6097574011*m-.3413193965*s,-.0041960863*l-.7034186147*m+1.707614701*s),0.,1.);
+  return mix(12.92*r,1.055*pow(r,vec3(1./2.4))-.055,step(.0031308,r));}
+// six stops, mixed perceptually
+vec3 ramp(float t,int k){t=clamp(t,0.,1.)*5.;int i=min(int(t),4);float f=t-float(i);f=mix(f,f*f*(3.-2.*f),.6);return rgb(mix(C[k*6+i],C[k*6+i+1],f));}
+float box(vec2 p,vec2 b,float r){vec2 q=abs(p)-b+r;return length(max(q,0.))+min(max(q.x,q.y),0.)-r;}
+
+/* ── FORMS: solids, each with g = how far along itself a point lies ── */
+float g;
+float solid(vec3 p,int t,vec4 e){
+  if(t==0){g=.5-.5*p.y;return length(p)-1.;}                                                                                         // ball
+  if(t==1){float h=clamp(p.y/e.x*.5+.5,0.,1.);g=h;return length(p-vec3(0,(h*2.-1.)*e.x,0))-mix(e.y,e.z,smoothstep(0.,1.,h));}          // rod
+  if(t==2){g=.5+.5*sin(atan(p.y,p.x)+e.z);return length(vec2(length(p.xy)-e.x,p.z))-e.y;}                                            // ring
+  if(t==3){float a=atan(p.y,p.x);g=.5+.5*sin(a*e.w*2.+1.);vec2 q=rot(a*e.w)*vec2(length(p.xy)-e.x,p.z);q.x=abs(q.x)-e.y;return(length(q)-e.z)*.62;}   // knot
+  if(t==4){float a=atan(p.z,p.x)/TAU,n=e.w,y=p.y-e.y*a,k=clamp(floor(y/e.y+.5),-n,n),u=(k+a)/(n+.5);g=.5+.5*u;u=clamp(abs(u),0.,1.);return(length(vec2(length(p.xz)-e.x,y-k*e.y))-e.z*sqrt(max(0.,1.-pow(u,8.))))*.8;}   // coil
+  if(t==5){g=.5+.5*p.x/e.x;vec3 q=abs(p)-e.xyz+e.w;return length(max(q,0.))+min(max(q.x,max(q.y,q.z)),0.)-e.w;}                      // slab
+  if(t==6){g=.5+.5*p.y/e.y;p.xz=rot(p.y*e.w)*p.xz;vec3 q=abs(p)-e.xyz+.16;return(length(max(q,0.))+min(max(q.x,max(q.y,q.z)),0.)-.16)*.55;}   // twist
+  if(t==7){float w=sin(p.x*e.y+e.z)*sin(p.y*e.y)*sin(p.z*e.y+e.w);g=.5+.5*w;return(length(p)-1.-e.x*w)*.5;}                          // ripple
+  if(t==8){float a=p.y>0.?length(p.xy)-e.x:abs(p.x)-e.x;g=p.y>0.?.5+.5*p.x/e.x:step(0.,p.x);g=mix(g,.5-.5*p.y/e.x,.6);return length(vec3(a,p.z,max(-p.y-e.z,0.)))-e.y;}   // arch
+  if(t==9){float f=e.x*sin(p.x*e.y+e.z+p.z*.9);g=.5+.5*f/e.x;vec3 q=abs(vec3(p.x,p.y-f,p.z))-vec3(e.w,.0,.62);return(length(max(q,0.))+min(max(q.x,max(q.y,q.z)),0.)-.15)*.55;}   // wave
+  if(t==10){float y=p.y/e.w,c=sqrt(max(0.,1.-pow(abs(y),8.)));g=.5+.5*y;return max((length(p.xz)-(e.x+e.y*cos(p.y*e.z))*c)*.55,(abs(p.y)-e.w)*.8);}   // turned column
+  if(t==11){vec3 q=abs(p);float d=1e3,h;vec3 v;for(int i=0;i<4;i++){v=i==0?vec3(1,0,0):i==1?vec3(0,1,0):i==2?vec3(0,0,1):vec3(.57735);float L=i<3?e.x:e.y;h=clamp(dot(q,v)/L,0.,1.);d=smin(d,length(q-v*h*L)-mix(e.z*.55,e.z,smoothstep(0.,1.,h)),e.w);}g=length(p)/max(e.x,e.y);return d*.85;}   // burst
+  if(t==12){float r=length(p.xy),a=atan(p.y,p.x)+e.y*r,w=TAU/e.x,d=1e3;a-=w*floor(a/w+.5);for(int i=-1;i<2;i++){float b=a-float(i)*w;d=smin(d,length(vec3(max(abs(r*cos(b)-.72)-.4,0.),r*sin(b),p.z-e.z*(r*r-.5)))-mix(.1,e.w,smoothstep(.2,1.,r)),.12);}g=r*.85;return d*.6;}   // pinwheel
+  if(t==13){float r=length(p.xy)+1e-4,a=atan(p.y,p.x),n=(log(r/e.x)/e.y-a)/TAU,d=1e3;for(int i=0;i<2;i++){float k=min(floor(n)+float(i),e.w-step(.0,a+.0)*1.);float th=a+k*TAU,rs=e.x*exp(e.y*th);float q=length(vec2(r-rs,p.z))-rs*e.z;if(q<d){d=q;g=clamp(th/(TAU*e.w)+.5,0.,1.);}}return d*.6;}   // shell
+  return 1e3;}
+vec3 turn(vec3 v,vec4 q){q.xyz=-q.xyz;return v+2.*cross(q.xyz,cross(q.xyz,v)+q.w*v);}
+float item(vec3 p,int i){vec3 l=p-A[i].xyz;float s=A[i].w,f=length(l)-B[i].w*s;if(f>.3)return f;return solid(turn(l,Q[i])/s,int(B[i].x),E[i])*s;}
+float scene(vec3 p,out int id,out float gg){float d=1e4,m=1e4;for(int i=0;i<N;i++){float e=item(p,i);if(e<m){m=e;id=i;gg=g;}d=U.x>0.?smin(d,e,U.x):min(d,e);}return d;}
+vec4 forms(vec2 s){
+  vec3 ro=vec3((s.x-800.)/300.,(450.-s.y)/300.,4.2),bg=rgb(G[0]);float t=0.,gg=0.,x;int id=0,k;bool hit=false;
+  for(int i=0;i<150;i++){float d=scene(ro-vec3(0,0,t),id,gg);if(d<.0015){hit=true;break;}t+=d*.9;if(t>8.4)break;}
+  if(!hit)return vec4(bg,1);
+  vec3 p=ro-vec3(0,0,t);vec2 e=vec2(.004,0);vec3 n=normalize(vec3(scene(p+e.xyy,k,x)-scene(p-e.xyy,k,x),scene(p+e.yxy,k,x)-scene(p-e.yxy,k,x),scene(p+e.yyx,k,x)-scene(p-e.yyx,k,x)));
+  float l=.5-.5*dot(n,Lt),rim=pow(1.-clamp(n.z,0.,1.),3.);
+  return vec4(ramp(mix(l*1.12,gg,B[id].z)+rim*U.y,int(B[id].y)),1);}
+// soft tubes, back to front: A=(top x, top y, bottom x, bottom y) B=(head, foot, sway, phase)
+vec4 tubes(vec2 p){
+  p=rot(U.x)*(p-vec2(800,450))+vec2(800,450);vec3 col=rgb(G[0]);
+  for(int i=0;i<N;i++){vec4 s=A[i],b=B[i];float L=s.w-s.y,t=(p.y-s.y)/L;if(t<0.||t>1.)continue;
+    float xc=mix(s.x,s.z,t)+sin(t*3.6+b.w)*b.z,dx=((s.z-s.x)+cos(t*3.6+b.w)*3.6*b.z)/L;
+    float wd=mix(mix(b.x,U.y*b.x,smoothstep(.06,.46,t)),b.y,smoothstep(.45,.95,t)),h0=b.x/L,h1=b.y*.95/L;
+    if(t<h0)wd*=sqrt(max(0.,1.-pow(1.-t/h0,2.)));if(t>1.-h1)wd*=sqrt(max(0.,1.-pow(1.-(1.-t)/h1,2.)));
+    float e=abs(p.x-xc)/sqrt(1.+dx*dx);if(e>=wd)continue;float q=e/max(wd,.001),y=1.-sqrt(1.-q*q);
+    float u=t<.5?t-y*.1*smoothstep(.5,.2,t):t+y*.14*smoothstep(.5,.9,t);col=ramp(u,int(U.z)+(i&1)*int(U.w));}
+  return vec4(col,1);}
+
+/* ── HALOS: outlines that radiate. A=(x, y, half width, half height) B=(softness, outline, ramp, rings) E=(depth, reach, turn, extra) ── */
+float outline(vec2 p,int t,vec2 b,float x){float m=min(b.x,b.y);
+  if(t==0)return(length(p/b)-1.)*m;                                                                                                  // ellipse
+  if(t==1)return box(p,b,m);                                                                                                         // pill
+  if(t==2)return box(p,b,m*.5);                                                                                                      // soft tile
+  if(t==3)return(length(p)-m*(1.+.17*cos(atan(p.y,p.x)*x)))*.9;                                                                      // petals
+  if(t==4){p/=b;float k=1.7320508;p.y=-p.y+.18;p.x=abs(p.x)-.82;p.y+=.82/k;if(p.x+k*p.y>0.)p=vec2(p.x-k*p.y,-k*p.x-p.y)/2.;p.x-=clamp(p.x,-1.64,0.);return(-length(p)*sign(p.y)-.22)*m;}   // rounded triangle
+  if(t==5){float a=length(p)-m,c=length(p-vec2(m*x,-m*.12))-m*.92;return-smin(-a,c,m*.22);}                                          // crescent
+  if(t==6){float r1=b.x,r2=b.x*.12,h=b.y*1.25,k=(r1-r2)/h,a=sqrt(1.-k*k);p.x=abs(p.x);p.y+=b.y*.4;float c=dot(p,vec2(-k,a));return c<0.?length(p)-r1:c>a*h?length(p-vec2(0,h))-r2:dot(p,vec2(a,k))-r1;}   // drop
+  if(t==7)return smin(box(p,vec2(m,m*.34),m*.34),box(p,vec2(m*.34,m),m*.34),m*.4);                                                   // plus
+  if(t==8){p=abs(p);float r=b.x,h=b.y,d=(r*r-h*h)/(2.*h);return length(p+vec2(0,d))-sqrt(r*r+d*d);}                                  // eye
+  if(t==9)return abs(length(p/b)-.7)*m-m*.28;                                                                                        // ring
+  if(t==10)return smin(length(p+vec2(b.x*.5,0))-b.y,length(p-vec2(b.x*.58,b.y*.1))-b.y*.68,b.y*1.1);                                 // pair
+  if(t==11){float d=1e4,n=clamp(floor(b.x/b.y*1.15+2.),4.,14.);for(int i=0;i<14;i++){float f=float(i);if(f>=n)break;float h=hash(vec2(f,x));d=smin(d,length((p-vec2((f/(n-1.)*2.-1.)*(b.x-b.y),(hash(vec2(x,f+7.))-.5)*b.y*.3))/vec2(1.3,1.))-b.y*mix(.45,1.,h),b.y*.75);}return d;}   // strand
+  if(t==12){float r=b.x,y=p.y+b.y-r,a=y<0.?length(vec2(p.x,y)):abs(p.x);return length(vec2(abs(a-r*.8),max(y-(2.*b.y-r*1.2),0.)))-r*.2;}   // arch
+  if(t==13){float y=p.y-sin(p.x/b.x*x)*b.y*.6,s=cos(p.x/b.x*x)*b.y*.6*x/b.x,w=b.y*.4;return length(vec2(max(abs(p.x)-b.x+w,0.),y/sqrt(1.+s*s)))-w;}   // wave
+  if(t==14){vec2 q=abs(p/b)+.002;return(pow(pow(q.x,.62)+pow(q.y,.62),1./.62)-1.)*m*.55;}                                            // spark
+  if(t==15){p.y-=b.y*.4;float a=length(p)-b.x;return-smin(-a,-p.y,b.x*.3);}                                                          // half
+  return length(p)-m;}
+vec4 halos(vec2 p){float t=p.y/900.;vec3 c=mix(mix(rgb(G[0]),rgb(G[1]),smoothstep(0.,.62,t)),rgb(G[2]),smoothstep(.55,1.,t));
+  vec2 m=rot(.64)*p;p+=(vec2(vn(m/300.),vn(m/300.+9.))-.5)*U.y;
+  for(int i=0;i<N;i++){vec4 s=A[i],b=B[i],e=E[i];float d=outline(rot(e.z)*(p-s.xy),int(b.y),s.zw,e.w),u=(d+e.x)/(e.x+e.y);if(u>=1.)continue;u=max(u,0.);
+    float v=1.-smoothstep(b.x,1.,u),w=b.w>1.5?1.-abs(1.-mod(u*b.w,2.)):u;c=mix(c,ramp(w,int(b.z)),v);}
+  return vec4(c,1);}
+void main(){vec4 s=vec4(0);
+  for(int j=0;j<aa;j++)for(int i=0;i<aa;i++){vec2 f=gl_FragCoord.xy+(vec2(i,j)+.5)/float(aa)-.5;vec2 p=vec2(f.x,res.y-f.y)*1600./res.x;s+=kind==0?forms(p):kind==1?tubes(p):halos(p);}
+  s/=float(aa*aa);vec2 c=floor(vec2(gl_FragCoord.x,res.y-gl_FragCoord.y)*1600./res.x);float n=hash(c*.731+3.)+hash(c*1.17+31.)-1.;
+  o=vec4(clamp(s.rgb+n*grain,0.,1.),1);}`;
+let gl,glc,loc={};
+function boot(){if(gl&&!gl.isContextLost())return true;glc=document.createElement('canvas');gl=glc.getContext('webgl2',{premultipliedAlpha:true,preserveDrawingBuffer:true,antialias:false});if(!gl)return false;
+  const pr=gl.createProgram();for(const[t,c]of[[gl.VERTEX_SHADER,VS],[gl.FRAGMENT_SHADER,FS]]){const h=gl.createShader(t);gl.shaderSource(h,c);gl.compileShader(h);if(!gl.getShaderParameter(h,gl.COMPILE_STATUS))console.error(gl.getShaderInfoLog(h));gl.attachShader(pr,h)}
+  gl.bindAttribLocation(pr,0,'q');gl.linkProgram(pr);gl.useProgram(pr);gl.bindBuffer(gl.ARRAY_BUFFER,gl.createBuffer());gl.bufferData(gl.ARRAY_BUFFER,new Float32Array([-1,-1,3,-1,-1,3]),gl.STATIC_DRAW);gl.enableVertexAttribArray(0);gl.vertexAttribPointer(0,2,gl.FLOAT,false,0,0);
+  for(const n of['res','kind','N','aa','A','B','E','Q','C','G','Lt','U','grain','seed'])loc[n]=gl.getUniformLocation(pr,n);return true}
+const lab=h=>{const[r,g,b]=rgb(h).map(v=>{v/=255;return v<=.04045?v/12.92:((v+.055)/1.055)**2.4}),l=Math.cbrt(.4122214708*r+.5363325363*g+.0514459085*b),m=Math.cbrt(.2119034982*r+.6806995451*g+.1073969566*b),s=Math.cbrt(.0883024619*r+.2817188376*g+.6299787005*b);
+  return[.2104542553*l+.793617785*m-.0040720468*s,1.9779984951*l-2.428592205*m+.4505937099*s,.0259040371*l+.7827717662*m-.808675766*s]};
+let D,M,H,S,P,key,J;                                  // J: the job sent to the shader
+const sgn=()=>pick([-1,1]),WHITE='#FBFAF6',SAND='#E4E2DA',SUN='#FFD23F';
+const ground=()=>{const q=rnd();return q<.62?K[key]:D}                    // never white: the app around it is;
+const ink=(...r)=>{J.C.push(r);return J.C.length-1};
+// turn by x, then y, then z
+const quat=(x=0,y=0,z=0)=>{const m=(a,b)=>[a[3]*b[0]+a[0]*b[3]+a[1]*b[2]-a[2]*b[1],a[3]*b[1]-a[0]*b[2]+a[1]*b[3]+a[2]*b[0],a[3]*b[2]+a[0]*b[1]-a[1]*b[0]+a[2]*b[3],a[3]*b[3]-a[0]*b[0]-a[1]*b[1]-a[2]*b[2]],h=(a,i)=>{const q=[0,0,0,Math.cos(a/2)];q[i]=Math.sin(a/2);return q};return m(h(z,2),m(h(y,1),h(x,0)))};
+const spin=(v,q)=>{const c=(a,b)=>[a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]],t=c(q,v).map(n=>n*2),u=c(q,t);return v.map((n,i)=>n+q[3]*t[i]+u[i])};
+const add=(type,at,size,q,e,r,bal,bound)=>{J.A.push([...at,size]);J.Q.push(q);J.E.push(e);J.B.push([type,r,bal,bound])};
+const tint=()=>{const bl=mixHex(H,'#000000',.7),T=[[H,H,mixHex(H,S,.5),S,mixHex(S,P,.5),WHITE],[mixHex(H,'#000000',.6),bl,'#050507',mixHex(D,M,.45),mixHex(M,S,.45),S],[M,mixHex(D,H,.12),M,mixHex(M,P,.5),P,SUN],[P,S,mixHex(S,H,.6),H,mixHex(H,D,.6),D],[S,mixHex(S,M,.5),M,D,mixHex(D,H,.5),H],[SUN,mixHex(SUN,H,.6),H,mixHex(H,M,.5),M,D],[WHITE,P,mixHex(P,M,.5),M,D,mixHex(M,S,.5)]];const on=lumOf(J.G[0]),far=t=>Math.abs(t.reduce((s,c)=>s+lumOf(c),0)/6-on)>.17?0:1;return shuffle(T).sort((a,b)=>far(a)-far(b)).map(t=>ink(...t))};
+// what a form can be
+const FORM={
+ tubes(){J.kind=1;const r=shuffle([0,1]),rim=lumOf(J.G[0])>.5?'#FFE27A':P;J.C=[];ink(M,mixHex(D,H,.12),M,mixHex(M,P,.5),mixHex(P,S,.35),rim);ink(H,mixHex(D,H,.25),H,S,P,rim);
+  const a=pick([0,Math.PI,Math.PI/2,-Math.PI/2,.35,-.4]),flat=Math.abs(Math.abs(a)-Math.PI/2)<.1,m=flat?RI(5,6):RI(7,9),w=flat?740:1250,q=R(0,TAU),fat=flat?R(95,112):R(92,124);
+  for(const row of[1,0])for(const i of shuffle(Array.from({length:m},(_,i)=>i).filter(i=>i%2===row))){const x=800+(i/(m-1)-.5)*w,o=row?R(-70,-10):R(60,150);J.A.push([x+R(-40,40),(flat?-230:50)+o,x+R(-50,50),(flat?1080:860)+(row?R(-170,-90):R(-70,0))]);J.B.push([fat,fat*R(.95,1.2),R(18,46),q+R(-1,1)])}
+  J.U=[a,R(.56,.75),r[0]*0,chance(.45)?1:0]},
+ knot(t){const e=pick([[.95,.36,.25,1.5],[1,.34,.2,2.5],[.95,.4,.3,.5]]);add(3,[R(-.4,.4),0,0],R(.98,1.12),quat(R(-.6,.6),R(-.6,.6),R(0,3)),e,t[0],R(.1,.5),1.75)},
+ links(t){const n=RI(3,4),w=n===3?1.22:1.02;for(let i=0;i<n;i++)add(2,[(i-(n-1)/2)*w,R(-.12,.12),0],1,quat(i&1?R(1,1.3):R(-.35,-.1),R(-.3,.3),R(-.3,.3)),[.78,R(.19,.25),R(0,6),0],t[i%3],R(.1,.5),1.1)},
+ coil(t){const n=5;add(4,[0,0,0],R(.9,1.15),quat(R(-.35,.35),R(0,3),pick([Math.PI/2,Math.PI/2,.9,-.9])+R(-.15,.15)),[R(.72,.85),.72,R(.22,.29),n],t[0],R(.2,.75),4.4)},
+ arches(t){const n=RI(3,4),x=pick([-.7,0,.7]),y=chance(.3)?.75:-.35,f=y>0?Math.PI:0,q=quat(R(.1,.3),R(-.5,.5),f);for(let i=0;i<n;i++)add(8,[x,y,0],1,q,[1.5-i*.4,.2,2.4,0],t[i%3],R(.2,.7),3.4)},
+ pages(t){const n=RI(6,8),x=R(-.3,.3),y=-1.05,tilt=quat(.42,R(-.2,.2),0);for(let i=0;i<n;i++){const a=mix(.14,Math.PI-.14,i/(n-1)),q0=quat(0,0,a),o=spin([.95,0,0],q0),c=spin(o,tilt),m=(a,b)=>[a[3]*b[0]+a[0]*b[3]+a[1]*b[2]-a[2]*b[1],a[3]*b[1]-a[0]*b[2]+a[1]*b[3]+a[2]*b[0],a[3]*b[2]+a[0]*b[1]-a[1]*b[0]+a[2]*b[3],a[3]*b[3]-a[0]*b[0]-a[1]*b[1]-a[2]*b[2]];add(5,[x+c[0]*1.15,y+c[1]*1.15,c[2]],1.15,m(tilt,q0),[.95,.085,.8,.08],t[i%2],.72,1.3)}},
+ stack(t){const n=RI(4,5),h=2.5/n;let x=0;for(let i=0;i<n;i++){x=clamp(x+R(-.4,.4),-.6,.6);add(5,[x,-1.25+h*(i+.5),0],1,quat(.36,R(-.7,.7),0),[R(.85,1.35),h*.43,R(.6,.8),h*.42],t[i%4],R(.25,.7),1.9)}},
+ drops(t){J.U=[R(.35,.6),.16,0,0];const n=RI(7,10);let x=-1.7;for(let i=0;i<n;i++){add(0,[x,R(-.6,.6),R(-.3,.3)],R(.26,.62),quat(),[0,0,0,0],t[0],0,1);x+=3.5/n}},
+ burst(t){const e=pick([[1.25,0.95,.3,.3],[1.05,1.25,.22,.25],[1.3,.3,.42,.4]]);add(11,[R(-.5,.5),0,0],R(.95,1.1),quat(R(0,3),R(0,3),R(0,3)),e,t[0],R(.35,.8),1.8)},
+ pinwheel(t){const n=RI(7,11),x=R(-.5,.5);add(12,[x,0,0],R(1.05,1.25),quat(R(-.7,-.2),R(-.5,.5),R(0,3)),[n,R(.8,1.8)*sgn(),R(.1,.5),R(.2,.27)],t[0],R(.45,.8),1.5)},
+ ripple(t){const big=chance(.4);add(7,[big?R(-1.2,1.2):0,0,0],big?1.6:1.12,quat(R(0,3),R(0,3),0),[R(.12,.2),R(4,7),R(0,6),R(0,6)],t[0],R(.3,.6),1.25)},
+ wave(t){const n=RI(2,4),q=R(0,6);for(let i=0;i<n;i++)add(9,[0,(i-(n-1)/2)*-.72,-i*.1],1,quat(R(.45,.6),0,R(-.12,.12)),[R(.2,.32),R(1.5,2.2),q+i*R(.5,1.2),3.4],t[i%4],R(.45,.85),3.9)},
+ shell(t){add(13,[R(-.7,.7),R(-.15,.15),0],R(.85,1.1),quat(R(-.4,.4),R(-.5,.5),R(0,6)),[.42,.17,.4,3],t[0],R(.5,.85),20)},
+ totem(t){const n=RI(3,4),lie=chance(.3);for(let i=0;i<n;i++){const u=(i-(n-1)/2)*(lie?.95:1.22);add(10,lie?[0,u*.95,0]:[u,0,0],1,quat(R(-.25,.25),0,(lie?Math.PI/2:0)+R(-.06,.06)),[.4,R(.1,.17),R(4,8),lie?R(1.6,2.2):R(1,1.35)],t[i%3],R(.25,.8),2.3)}},
+ pillars(t){const n=RI(6,8),w=4.4/n,q=R(0,6),f=R(.6,1);for(let i=0;i<n;i++){const h=R(.15,.3)+1.0*(.5+.5*Math.sin(i*f+q));add(1,[(i-(n-1)/2)*w,-1.5+h*.9,0],1,quat(R(0,.2),0,0),[h,w*.47,w*.47,0],t[i%2],.75,1.8)}},
+ twist(t){const n=pick([1,2,3]);for(let i=0;i<n;i++)add(6,n===1?[0,0,0]:[(i-(n-1)/2)*1.35,0,0],1,quat(R(-.2,.2),R(0,3),n===1?Math.PI/2+R(-.4,.4):R(-.15,.15)),[n===1?.72:.5,n===1?2.1:1.6,n===1?.3:.22,R(.9,1.7)*sgn()],t[i%3],R(.25,.65),2.5)},
+ orbs(t){const L=pick([[[-.9,0,1.15],[1.15,.35,.7],[.7,-.85,.36]],[[0,0,1.2],[-1.75,.55,.45],[1.7,-.5,.58]],[[1,.1,1.25],[-.75,-.45,.62],[-1.75,.6,.5]]]),s=sgn();for(const[i,[x,y,r]]of L.entries()){chance(.5)?add(0,[x*s,y,0],r,quat(),[0,0,0,0],t[i],0,1):add(2,[x*s,y,0],r,quat(R(-.9,.9),R(-.9,.9),0),[.68,.3,R(0,6),0],t[i],.3,1.05)}}
+};
+const FN=Object.keys(FORM);
+// an outline, how deep it runs, and the circles that keep others away
+const HALO=[['ellipse',r=>{const k=R(.55,1);return[0,r,r*k,r*k*.95]}],['ellipse',r=>[0,r,r,r]],['pill',r=>{const k=R(.36,.6);return[1,r,r*k,r*k]}],['tile',r=>[2,r*.86,r*R(.6,.86),r*.6]],['petals',r=>[3,r*.86,r*.86,r*.84,RI(3,8)]],['triangle',r=>[4,r*.9,r*.9,r*.55]],['crescent',r=>[5,r*.95,r*.95,r*.3,R(.52,.66)]],['drop',r=>[6,r*.66,r*.9,r*.62]],['plus',r=>[7,r*.95,r*.95,r*.42]],['eye',r=>{const k=R(.45,.6);return[8,r,r*k,r*k]}],['ring',r=>[9,r,r*R(.7,1),r*.24]],['pair',r=>[10,r,r*.6,r*.55]],['strand',r=>[11,r*1.25,r*.46,r*.34,R(1,90)]],['strand',r=>[11,r*1.35,r*.36,r*.26,R(1,90)]],['arch',r=>[12,r*.72,r*.95,r*.14]],['wave',r=>[13,r*1.25,r*.55,r*.22,R(3.2,5)]],['spark',r=>[14,r*1.1,r*1.1,r*.3]],['half',r=>[15,r*.95,r*.95,r*.42]]];
+const V={
+Forms(s){                                            // solids lit by color alone
+  const g=ground();J.kind=0;J.G=[g,g,g];J.grain=.02;J.U=[0,R(.05,.3),0,0];const a=R(-.9,.9),e=R(.5,.95);J.L=[Math.sin(a)*Math.cos(e)*1,Math.sin(e),Math.cos(a)*Math.cos(e)];if(chance(.2))J.L=J.L.map(v=>-v);
+  FORM[FN[s.seed%FN.length]](tint())},
+Halos(s){                                            // signals, few and large
+  J.kind=2;J.grain=.022;const dark=chance(.3),flat=chance(.3),b=dark?[D,mixHex(D,M,.45),mixHex(M,S,.45)]:pick([[K[key],K[key],mixHex(K[key],S,.45)],[mixHex(K[key],D,.45),K[key],mixHex(K[key],S,.3)],[mixHex(K[key],S,.2),K[key],mixHex(K[key],D,.4)]]);J.G=flat?[b[1],b[1],b[1]]:b;J.U=[0,chance(.5)?0:R(40,130),0,0];const sky=J.G[1];
+  const n=[1,2,0,3,1,2,4,2,3,5][s.seed%10],big={0:[],1:[R(400,620)],2:chance(.5)?[R(370,430),R(190,250)]:[R(310,350),R(290,330)],3:[R(330,380),R(220,270),R(150,190)],4:[R(270,310),R(210,240),R(165,195),R(130,160)],5:[R(240,270),R(190,215),R(160,180),R(140,155),R(115,135)]}[n];
+  const same=n>1&&chance(.3)?pick(HALO):null,deck=shuffle(HALO),placed=[];
+  big.forEach((r0,i)=>{const[name,make]=same||deck[i];let best=null,tries=0,wide=-1;
+    for(let k=0,r=r0;k<900&&(!best||tries<7);k++){if(!best&&k%60===59)r*=.93;const[o,a,c,dep,x=0]=make(r),reach=r*R(.2,.4),long=a>c*1.5,turn=o===0||o===1||o===8||o===11||o===13?pick([0,0,Math.PI/2,R(-.6,.6)]):o===12?pick([0,0,Math.PI]):o===3||o===7||o===14?R(0,1):R(-.5,.5)+pick([0,0,Math.PI]);
+      const ex=long?[-1,-.5,0,.5,1].map(t=>[t*(a-c),0]):a<c*.8?[-1,0,1].map(t=>[0,t*(c-a)]):[[0,0]],rad=Math.min(a,c)*(o===13||o===11?1.05:1)+reach*(n===1?0:.62),free=n===1?.32:.62;
+      const X=n===1?800+R(-240,240):R(r*free,1600-r*free),Y=n===1?450+R(-110,110):R(Math.min(c*free,430),900-Math.min(c*free,430)),C=Math.cos(turn),Z=Math.sin(turn),cs=ex.map(([u,v])=>[X+u*C+v*Z,Y-u*Z+v*C,rad]);
+      if(n>1&&cs.some(q=>q[0]<q[2]*.25||q[0]>1600-q[2]*.25||q[1]<q[2]*.25||q[1]>900-q[2]*.25))continue;
+      if(placed.every(q=>cs.every(w=>Math.hypot(w[0]-q[0],w[1]-q[1])>w[2]+q[2]+14))){tries++;const f=placed.length?Math.min(...placed.map(q=>Math.hypot(X-q[0],Y-q[1])-q[2]))-Math.abs(X-800)*.12:k;if(f>wide){wide=f;best={o,a,c,dep,x,reach,turn,X,Y,cs}}}}
+    if(!best)return;placed.push(...best.cs);
+    light(best)});
+  if(!n){const up=chance(.5),m=up?RI(3,4):RI(2,3),lean=chance(.5)?0:R(-.3,.3);let at=up?R(60,170):R(60,130);for(let i=0;i<m;i++){const c=up?R(70,125):R(80,120);at+=c;light({o:11,a:up?R(480,640):R(820,1000),c,dep:c*.75,reach:c*R(.35,.6),turn:(up?Math.PI/2:0)+lean,x:R(1,90),X:up?at:800+R(-160,160),Y:up?450+R(-120,120):at});at+=c+(up?(1480-m*200)/m*R(.6,.95):(840-m*200)/m*R(.8,1))}}
+  function light(best){const L=[M,H,S,P,SUN,mixHex(M,P,.5),mixHex(H,S,.5),dark?WHITE:D],q=[];while(q.length<5){const c=pick(L),p=q[q.length-1];if(p&&(c===p||Math.abs(lumOf(c)-lumOf(p))<.1))continue;q.push(c)}if(chance(.35))q[0]='#0B0A0C';
+    J.A.push([best.X,best.Y,best.a,best.c]);J.B.push([R(.5,.74),best.o,ink(...q,mixHex(q[4],sky,.55)),chance(.22)?3:1]);J.E.push([best.dep,best.reach,best.turn,best.x]);J.Q.push([0,0,0,1])}}
+};
+function draw(c,w){const h=w*9/16,x=c.getContext('2d');
+  if(glc.width!==w||glc.height!==h){glc.width=w;glc.height=h}gl.viewport(0,0,w,h);gl.disable(gl.SCISSOR_TEST);
+  const pad=(a,n)=>{const f=new Float32Array(n);f.set(a.flat().slice(0,n));return f};gl.uniform2f(loc.res,w,h);gl.uniform1i(loc.kind,J.kind);gl.uniform1i(loc.N,Math.min(24,J.A.length));gl.uniform1i(loc.aa,J.kind===1&&w<2000?3:2);
+  for(const n of['A','B','E','Q'])gl.uniform4fv(loc[n],pad(J[n],96));gl.uniform3fv(loc.C,pad(J.C.flat().map(lab),288));gl.uniform3fv(loc.G,pad(J.G.map(lab),9));gl.uniform3fv(loc.Lt,J.L);gl.uniform4fv(loc.U,J.U);gl.uniform1f(loc.grain,J.grain);gl.uniform1f(loc.seed,J.seed);
+  // in tiles, so a slow graphics card is never asked for a whole frame at once
+  const z=320;gl.enable(gl.SCISSOR_TEST);for(let j=0;j<h;j+=z)for(let i=0;i<w;i+=z){gl.scissor(i,j,z,z);gl.drawArrays(gl.TRIANGLES,0,3);gl.flush()}gl.finish();x.setTransform(1,0,0,1,0,0);x.drawImage(glc,0,0)}
+const COUNT={Forms:FN.length,Halos:10};
+return{modes:Object.keys(V),ok:()=>boot(),
+  // the seed also picks the shape, so a new one never repeats the last
+  seed(mode,last){let n;do n=Math.floor(Math.random()*4294967296);while(last&&last.mode===mode&&last.style==='aura'&&n%COUNT[mode]===last.seed%COUNT[mode]);return n},
+  paint(s,c,w){if(!boot())throw new Error('This style needs WebGL 2');rnd=mulberry(s.seed);key=s.color;[D,M,H,S,P]=LIT[key];J={A:[],B:[],C:[],E:[],Q:[],G:[],U:[0,0,0,0],L:[0,1,0],grain:.02,seed:(s.seed%997)/997};V[s.mode](s);draw(c,w)}}
+})();
+
+const pixelPNG=s=>{const c=document.createElement('canvas');c.width=2560;c.height=1440;ST[s.style].paint(s,c,2560);return new Promise(r=>c.toBlob(r,'image/png'))};
+async function svgPNG(svg,w=2560,h=1440){const im=new Image(),u=URL.createObjectURL(new Blob([svg],{type:'image/svg+xml'}));im.src=u;await im.decode();
+  const c=document.createElement('canvas');c.width=w;c.height=h;c.getContext('2d').drawImage(im,0,0,w,h);URL.revokeObjectURL(u);return new Promise(r=>c.toBlob(r,'image/png'))}
+/* ───────── controls ───────── */
+const $=i=>document.getElementById(i),cols=Object.keys(THEMES).filter(n=>n!=='paper');   // light grounds would vanish into the white app
+const STYLES={
+ Symbols:{id:'symbols',modes:SYMBOLS.modes,svg:SYMBOLS.svg,share:.21},
+ Lines:{id:'lines',modes:LINES.modes,cards:LINES.cards,squares:LINES.squares,icons:LINES.icons,svg:LINES.svg,share:.34,fave:['Spiral','Moon','Phases','Eclipse','Sine','Span','Dusk'],rare:['Horizon','Orbit','Strings','Echo','Rays','Slice','Relief']},
+ Aura:{id:'aura',modes:AURA.modes,paint:AURA.paint,share:AURA.ok()?.15:0},
+ Papercut:{id:'papercut',modes:PAPERCUT.modes,share:.1},
+ Collage:{id:'collage',modes:COLLAGE.modes,share:.06},
+ Glass:{id:'glass',modes:GLASS.modes,svg:GLASS.svg,share:.12},
+ Overprint:{id:'overprint',modes:OVERPRINT.modes,svg:OVERPRINT.svg,share:.1},
+ Solid:{id:'solid',modes:SOLID.modes,svg:SOLID.svg,share:.04},
+ Painted:{id:'painted',modes:Object.keys(MODES),share:0}};       // share: how often "All" lands on it
+const ST=Object.fromEntries(Object.values(STYLES).map(v=>[v.id,v]));
+const label={peri:'periwinkle',pine:'deep teal'};
+const modeSel={};let card='';                         // Lines only: '' is 16:9, 'tall' the project card, 'square' the small one
+let styleSel='lines',colorSel='any',cur=null;const past=[];
+const newSeed=()=>Math.floor(Math.random()*4294967296);
+const other=(list,now)=>{const q=list.filter(v=>v!==now);return q[Math.floor(Math.random()*q.length)]};
+const freshSeed=(id,mode)=>id==='aura'?AURA.seed(mode,cur):newSeed();
+const FMT=id=>id==='lines'||id==='glass';
+const modesOf=id=>id==='lines'&&card?card==='icon'?ST.lines.icons:card==='square'?ST.lines.squares:ST.lines.cards:ST[id].modes;
+const tiny=document.createElement('canvas').getContext('2d',{willReadFrequently:true});
+// true when a painted image has mostly pale edges and would melt into the app
+function pale(){tiny.canvas.width=32;tiny.canvas.height=18;tiny.drawImage(view,0,0,32,18);const q=tiny.getImageData(0,0,32,18).data;let n=0,k=0;for(let y=0;y<18;y++)for(let x=0;x<32;x++)if(x<1||x>30||y<1||y>16){const i=(y*32+x)*4;n++;if(q[i]*.3+q[i+1]*.59+q[i+2]*.11>185)k++}return k/n>.35}
+const svgOf=(s,w=1600,h=900)=>ST[s.style].svg(s,w,h);
+function show(s){cur=s;const v=!!ST[s.style].svg;if(v)$('vec').innerHTML=svgOf(s);else{const go=()=>ST[s.style].paint?ST[s.style].paint(s,view,1600):render(s);go();for(let i=0;i<12&&pale();i++){cur=s={...s,seed:freshSeed(s.style,s.mode)};go()}}$('vec').className=s.card||'';$('vec').hidden=!v;view.hidden=v;
+  (v?$('vec'):view).setAttribute('aria-label',`${s.mode} visual, main color ${label[s.color]||s.color}`);ui()}
+function go(s){if(cur){past.push(cur);if(past.length>100)past.shift()}show(s)}
+function weighted(o){let q=Math.random();for(const k in o)if((q-=o[k])<0)return k;return Object.keys(o)[0]}
+function drawMode(id,now){const S=ST[id],sel=modeSel[id]||'Any',all=modesOf(id);if(styleSel!=='all'&&sel!=='Any')return sel;
+  if(id==='solid')return other(SOLID.groups[weighted(SOLID.chance)],now);
+  if(S.fave&&Math.random()<.45)return other(S.fave.filter(x=>all.includes(x)),now);if(all!==S.modes)return other(all,now);const n=other(S.modes,now);return S.rare&&S.rare.includes(n)&&Math.random()<.6?other(S.modes.filter(x=>!S.rare.includes(x)),now):n}
+function fresh(){const id=styleSel==='all'?weighted(Object.fromEntries(Object.values(ST).map(v=>[v.id,v.share]))):styleSel;
+  const mode=drawMode(id,cur&&cur.mode);
+  return{style:id,card:FMT(id)&&styleSel===id?card:'',seed:freshSeed(id,mode),mode,color:colorSel==='any'?other(cols,cur&&cur.color):colorSel}}
+function randomize(){go(fresh())}
+function back(){if(!past.length)return;const s=past.pop();if(styleSel!=='all'&&styleSel!==s.style)styleSel=s.style;if(FMT(s.style))card=s.card||'';pills();show(s)}
+function ui(){document.querySelectorAll('[data-mode]').forEach(e=>e.setAttribute('aria-pressed',e.dataset.mode===(modeSel[styleSel]||'Any')));
+  document.querySelectorAll('[data-color]').forEach(e=>e.setAttribute('aria-pressed',e.dataset.color===colorSel));document.querySelectorAll('[data-format]').forEach(e=>e.hidden=styleSel==='glass'&&e.dataset.format==='icon');document.querySelectorAll('[data-format]').forEach(e=>e.setAttribute('aria-pressed',e.dataset.format===card));document.querySelectorAll('[data-style]').forEach(e=>e.setAttribute('aria-pressed',e.dataset.style===styleSel));$('svg').disabled=!!ST[cur.style].paint;$('svg').title=$('svg').disabled?'This style exports as PNG only':'';$('back').disabled=!past.length}
+function pills(){$('modes').hidden=styleSel==='all';$('formats').hidden=!FMT(styleSel);if(styleSel==='glass'&&card==='icon')card='square';if(styleSel==='all')return $('modes').replaceChildren();
+  $('modes').replaceChildren(...['Any',...modesOf(styleSel)].map(n=>{const e=document.createElement('button');e.className='mode';e.dataset.mode=n;e.textContent=n;
+    e.onclick=()=>{modeSel[styleSel]=n;n==='Any'||n===cur.mode?ui():go({...cur,mode:n,seed:freshSeed(cur.style,n)})};return e}))}
+for(const[n,id]of[['All','all'],...Object.entries(STYLES).map(([n,v])=>[n,v.id])]){const e=document.createElement('button');e.dataset.style=id;e.textContent=n;
+  e.onclick=()=>{if(styleSel===id)return;styleSel=id;pills();if(id==='all'&&cur.card)return go({...cur,card:'',mode:cur.style!=='lines'||LINES.modes.includes(cur.mode)?cur.mode:other(LINES.modes,cur.mode)});if(id==='all'||cur.style===id&&(cur.card||'')===card)return ui();go({...fresh(),color:cur.color})};$('styles').append(e)}
+for(const n of['any',...cols]){const e=document.createElement('button');e.className='sw';e.dataset.color=n;
+  if(n==='any'){e.classList.add('any');e.textContent='Any'}else{e.style.background=K[n];e.title=label[n]||n;e.setAttribute('aria-label',label[n]||n)}
+  e.onclick=()=>{colorSel=n;n==='any'||n===cur.color?ui():go({...cur,color:n})};$('colors').append(e)}
+for(const[n,v]of[['16:9',''],['Card','tall'],['Square','square'],['Icon','icon']]){const e=document.createElement('button');e.dataset.format=v;e.textContent=n;e.onclick=()=>{if(card===v)return;card=v;const id=styleSel;if(modeSel[id]&&!modesOf(id).includes(modeSel[id]))modeSel[id]='Any';pills();const mode=cur.style===id&&modesOf(id).includes(cur.mode)?cur.mode:drawMode(id,cur.mode);go({...cur,style:id,mode,card:v,seed:cur.style===id?cur.seed:newSeed()})};$('formats').append(e)}
+function save(blob,ext){const u=URL.createObjectURL(blob),e=document.createElement('a');e.href=u;e.download=`mark-${cur.style}${cur.card?'-'+cur.card:''}-${cur.mode.toLowerCase()}-${cur.color}-${cur.seed.toString(36)}.${ext}`;e.click();setTimeout(()=>URL.revokeObjectURL(u),5000)}
+$('go').onclick=randomize;$('back').onclick=back;
+$('svg').onclick=()=>save(new Blob([ST[cur.style].svg?svgOf(cur):toSVG()],{type:'image/svg+xml'}),'svg');
+$('png').onclick=async()=>save(await(ST[cur.style].paint?pixelPNG(cur):ST[cur.style].svg?cur.card==='square'||cur.card==='icon'?svgPNG(svgOf(cur,2048,2048),2048,2048):cur.card?svgPNG(svgOf(cur,1920,2228),1920,2228):svgPNG(svgOf(cur,2560,1440)):toPNG()),'png');
+addEventListener('keydown',e=>{if(e.ctrlKey||e.metaKey||e.altKey)return;
+  if(e.code==='Space'){e.preventDefault();if(!e.repeat)randomize()}else if(e.key==='ArrowLeft')back();else if(e.key==='ArrowRight')randomize()});
+pills();randomize();
+</script>
+</body>
+</html>
